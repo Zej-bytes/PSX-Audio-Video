@@ -1,0 +1,20 @@
+with "psx_core.gpr";
+with "psx_app.gpr";
+with "aunit.gpr";
+
+project PSX_Tests is
+
+   for Source_Dirs use ("tests");
+   for Object_Dir use "obj/tests";
+   for Exec_Dir use "bin";
+   for Main use ("test_suite.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat12",
+         "-gnatwa",
+         "-O2",
+         "-gnata");
+   end Compiler;
+
+end PSX_Tests;

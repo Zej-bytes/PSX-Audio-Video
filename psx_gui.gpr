@@ -1,0 +1,36 @@
+with "psx_core.gpr";
+with "psx_app.gpr";
+
+project PSX_GUI is
+
+   for Source_Dirs use ("src/gui");
+   for Object_Dir use "obj/gui";
+   for Exec_Dir use "bin";
+   for Main use ("psx_gui_main.adb");
+
+   package Compiler is
+      for Default_Switches ("Ada") use
+        ("-gnat12",
+         "-gnatwa",
+         "-O2",
+         "-gnata");
+   end Compiler;
+
+   package Linker is
+      for Default_Switches ("Ada") use
+        ("obj/gui/resources.o",
+         "-mwindows",
+         "-luser32",
+         "-lgdi32",
+         "-lgdiplus",
+         "-lole32",
+         "-lcomctl32",
+         "-lcomdlg32",
+         "-lwinmm");
+   end Linker;
+
+   package Builder is
+      for Executable ("psx_gui_main.adb") use "psxdec_gui";
+   end Builder;
+
+end PSX_GUI;

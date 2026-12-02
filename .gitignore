@@ -1,0 +1,31 @@
+# Build & toolchain outputs
+alire/
+bin/
+config/
+lib/
+obj/
+*.ali
+*.bexch
+*.o
+*.exe
+*.a
+*.dll
+*.stderr
+*.stdout
+b__*
+gnatprove/
+
+# Local test discs, extracted dumps & user root asset copy
+1796189812405.gif
+psx_extracted/
+*.bin
+*.cue
+*.iso
+*.mdf
+*.img
+*.ecm
+*.idx
+*.wav
+*.avi
+*.png
+*.bmp

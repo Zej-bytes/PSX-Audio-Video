@@ -1,0 +1,137 @@
+package body PSX.Video.MDEC
+  with SPARK_Mode => On
+is
+   --  PSX MDEC / IEEE 1180 1D 8-point IDCT basis matrix scaled by 16384 (2^14):
+   --  C(u, x) = round(16384 * alpha(u) * cos((2*x + 1) * u * pi / 16))
+   --  where alpha(0) = sqrt(1/8), alpha(u>0) = sqrt(2/8) = 0.5.
+   --  Index is u * 8 + x (u = frequency 0..7, x = spatial 0..7).
+   type Basis_Matrix is array (0 .. 7, 0 .. 7) of I32;
+
+   IDCT_Basis : constant Basis_Matrix :=
+     (0 => ( 5793,  5793,  5793,  5793,  5793,  5793,  5793,  5793),
+      1 => ( 8035,  6811,  4551,  1598, -1598, -4551, -6811, -8035),
+      2 => ( 7568,  3135, -3135, -7568, -7568, -3135,  3135,  7568),
+      3 => ( 6811, -1598, -8035, -4551,  4551,  8035,  1598, -6811),
+      4 => ( 5793, -5793, -5793,  5793,  5793, -5793, -5793,  5793),
+      5 => ( 4551, -8035,  1598,  6811, -6811, -1598,  8035, -4551),
+      6 => ( 3135, -7568,  7568, -3135, -3135,  7568, -7568,  3135),
+      7 => ( 1598, -4551,  6811, -8035,  8035, -6811,  4551, -1598));
+
+   function Clamp_Coeff (V : I32) return I32 is
+     (if V < -1024 then -1024
+      elsif V > 1023 then 1023
+      else V)
+     with Global => null;
+
+   function Clamp_Spatial (V : I32) return Spatial_Sample is
+     (if V < -128 then -128
+      elsif V > 127 then 127
+      else Spatial_Sample (V))
+     with Global => null;
+
+   function Round_Div_16384 (V : I32) return I32 is
+     (if V >= 0 then (V + 8192) / 16384
+      else -((-V + 8192) / 16384))
+     with Global => null,
+          Pre    => V in -1_000_000_000 .. 1_000_000_000;
+
+   procedure Dequantize_Block
+     (ZigZag_In : Block_Coeffs;
+      Q_Scale   : Quant_Scale_Type;
+      Q_Matrix  : Quant_Matrix;
+      Freq_Out  : out Block_Coeffs)
+   is
+      Raw  : I32;
+      Val  : I32;
+      Dest : Coeff_Index;
+   begin
+      Freq_Out := (others => 0);
+
+      --  DC coefficient (k = 0): multiplied by Q_Matrix(0), not by Q_Scale
+      Raw := Clamp_Coeff (ZigZag_In (0));
+      Val := Raw * I32 (Q_Matrix (0));
+      Freq_Out (0) := Clamp_Coeff (Val);
+
+      --  AC coefficients (k = 1 .. 63)
+      for K in 1 .. 63 loop
+         Raw  := Clamp_Coeff (ZigZag_In (K));
+         Dest := ZigZag_Scan (K);
+         if Raw /= 0 then
+            if Q_Scale = 0 then
+               Val := Raw * 2;
+            else
+               --  PSX MDEC: (Raw * Q_Matrix(Dest) * Q_Scale + 4) / 8
+               --  Bounded: |Raw|<=1024, Q<=255, Q_Scale<=63 => |Prod|<=16,450,560
+               Val := Raw * I32 (Q_Matrix (Dest)) * I32 (Q_Scale);
+               if Val >= 0 then
+                  Val := (Val + 4) / 8;
+               else
+                  Val := -((-Val + 4) / 8);
+               end if;
+            end if;
+            Freq_Out (Dest) := Clamp_Coeff (Val);
+         end if;
+      end loop;
+   end Dequantize_Block;
+
+   procedure IDCT_8x8
+     (Freq_In    : Block_Coeffs;
+      Pixels_Out : out Block_Pixels)
+   is
+      Temp : Block_Coeffs := (others => 0);
+      Sum  : I32;
+      C    : I32;
+   begin
+      Pixels_Out := (others => 0);
+
+      --  Pass 1: 1D IDCT across rows (horizontal)
+      for Row in 0 .. 7 loop
+         for X in 0 .. 7 loop
+            Sum := 0;
+            for U in 0 .. 7 loop
+               C := Clamp_Coeff (Freq_In (Row * 8 + U));
+               --  |C| <= 1024, |Basis| <= 8035 => |term| <= 8,227,840; 8 terms <= 65.8M
+               Sum := Sum + C * IDCT_Basis (U, X);
+            end loop;
+            --  Keep 3 fractional bits (scale = 2^3 -> divide by 2^11 = 2048) for precision
+            if Sum >= 0 then
+               Temp (Row * 8 + X) := (Sum + 1024) / 2048;
+            else
+               Temp (Row * 8 + X) := -((-Sum + 1024) / 2048);
+            end if;
+         end loop;
+      end loop;
+
+      --  Pass 2: 1D IDCT down columns (vertical)
+      for Col in 0 .. 7 loop
+         for Y in 0 .. 7 loop
+            Sum := 0;
+            for V in 0 .. 7 loop
+               --  |Temp| <= 32,140, |Basis| <= 8035 => |term| <= 258.2M; clamp Temp safely
+               C := Temp (V * 8 + Col);
+               if C < -16384 then
+                  C := -16384;
+               elsif C > 16383 then
+                  C := 16383;
+               end if;
+               Sum := Sum + C * IDCT_Basis (V, Y);
+            end loop;
+            --  Divide by 2^(14 + 3) = 131072 (first /8 then Round_Div_16384)
+            Pixels_Out (Y * 8 + Col) := Clamp_Spatial (Round_Div_16384 (Sum / 8));
+         end loop;
+      end loop;
+   end IDCT_8x8;
+
+   procedure Decode_Block
+     (ZigZag_In  : Block_Coeffs;
+      Q_Scale    : Quant_Scale_Type;
+      Q_Matrix   : Quant_Matrix;
+      Pixels_Out : out Block_Pixels)
+   is
+      Freq : Block_Coeffs;
+   begin
+      Dequantize_Block (ZigZag_In, Q_Scale, Q_Matrix, Freq);
+      IDCT_8x8 (Freq, Pixels_Out);
+   end Decode_Block;
+
+end PSX.Video.MDEC;

@@ -1,0 +1,192 @@
+with PSX.Endian;
+
+package body PSX.Audio.SPU
+  with SPARK_Mode => On
+is
+   function Sign_Extend_4 (Nibble : U8) return I32 is
+     (if (Nibble and 16#08#) /= 0 then I32 (Nibble and 16#0F#) - 16
+      else I32 (Nibble and 16#0F#))
+     with Global => null;
+
+   function Shift_Left_4 (V : I32; Amount : Natural) return I32
+     with Global => null,
+          Pre    => V in -8 .. 7 and then Amount <= 12
+   is
+      Factor : I32 := 1;
+   begin
+      for I in 1 .. Amount loop
+         Factor := Factor * 2;
+      end loop;
+      return V * Factor;
+   end Shift_Left_4;
+
+   procedure Parse_VAG_Header
+     (Data   : Byte_Array;
+      Info   : out VAG_Info;
+      Status : out Status_Code)
+   is
+      Magic : U32;
+      Rate  : U32;
+      Ch    : U8;
+   begin
+      Info := (others => <>);
+      if Data'Length < VAG_Header_Bytes then
+         Status := Truncated_Input;
+         return;
+      end if;
+
+      Magic := PSX.Endian.Read_U32_BE (Data, 0);
+      if Magic /= VAG_Magic_BE then
+         Status := Invalid_Header;
+         return;
+      end if;
+
+      Info.Version   := PSX.Endian.Read_U32_BE (Data, 4);
+      Info.Data_Size := PSX.Endian.Read_U32_BE (Data, 12);
+      Rate           := PSX.Endian.Read_U32_BE (Data, 16);
+      if Rate >= 1000 and then Rate <= 96000 then
+         Info.Sample_Rate := Sample_Rate_Hz (Rate);
+      else
+         Info.Sample_Rate := 44100;
+      end if;
+
+      Ch := Data (30);
+      if Ch = 2 then
+         Info.Channels := 2;
+      else
+         Info.Channels := 1;
+      end if;
+
+      for I in 0 .. 15 loop
+         declare
+            C : constant U8 := Data (32 + I);
+         begin
+            if C >= 32 and then C <= 126 then
+               Info.Name (I + 1) := Character'Val (C);
+            else
+               Info.Name (I + 1) := ' ';
+            end if;
+         end;
+      end loop;
+
+      Info.Data_Offset := VAG_Header_Bytes;
+      Status           := Ok;
+   end Parse_VAG_Header;
+
+   procedure Decode_Block
+     (Data       : Byte_Array;
+      Offset     : Natural;
+      State      : in out ADPCM_Channel_State;
+      Out_PCM    : in out I16_Array;
+      Out_Offset : Natural;
+      Flags      : out SPU_Flags)
+   is
+      Param    : constant U8 := Data (Offset);
+      Flag_B   : constant U8 := Data (Offset + 1);
+      Shift    : Natural := Natural (Param and 16#0F#);
+      Flt_Raw  : constant Natural := Natural (Shift_Right (Param, 4) and 16#0F#);
+      Flt      : constant Filter_Index := (if Flt_Raw <= 4 then Flt_Raw else 0);
+      Sample   : I16;
+   begin
+      if Shift > 12 then
+         Shift := 9;
+      end if;
+
+      Flags :=
+        (Loop_End    => (Flag_B and 16#01#) /= 0,
+         Loop_Repeat => (Flag_B and 16#02#) /= 0,
+         Loop_Start  => (Flag_B and 16#04#) /= 0);
+
+      for I in 0 .. 13 loop
+         declare
+            B     : constant U8 := Data (Offset + 2 + I);
+            Lo_D  : constant I32 := Shift_Left_4 (Sign_Extend_4 (B and 16#0F#), 12 - Shift);
+            Hi_D  : constant I32 := Shift_Left_4 (Sign_Extend_4 (Shift_Right (B, 4)), 12 - Shift);
+         begin
+            Step_ADPCM_Filter (Lo_D, Flt, State, Sample);
+            Out_PCM (Out_Offset + I * 2) := Sample;
+
+            Step_ADPCM_Filter (Hi_D, Flt, State, Sample);
+            Out_PCM (Out_Offset + I * 2 + 1) := Sample;
+         end;
+      end loop;
+   end Decode_Block;
+
+   procedure Decode_Mono_Stream
+     (Data            : Byte_Array;
+      Start_Offset    : Natural;
+      Byte_Len        : Natural;
+      State           : in out ADPCM_Channel_State;
+      Out_PCM         : out I16_Array;
+      Samples_Written : out Natural;
+      Status          : out Status_Code)
+   is
+      Num_Blocks : constant Natural := Byte_Len / SPU_Block_Bytes;
+      Out_Pos    : Natural := 0;
+      Flags      : SPU_Flags;
+   begin
+      Out_PCM := (others => 0);
+
+      for B in 0 .. Num_Blocks - 1 loop
+         if Out_PCM'Length - Out_Pos < Samples_Per_Block then
+            Samples_Written := Out_Pos;
+            Status          := Buffer_Too_Small;
+            return;
+         end if;
+
+         Decode_Block
+           (Data       => Data,
+            Offset     => Start_Offset + B * SPU_Block_Bytes,
+            State      => State,
+            Out_PCM    => Out_PCM,
+            Out_Offset => Out_Pos,
+            Flags      => Flags);
+         Out_Pos := Out_Pos + Samples_Per_Block;
+
+         if Flags.Loop_End and then not Flags.Loop_Repeat then
+            exit;
+         end if;
+      end loop;
+
+      Samples_Written := Out_Pos;
+      Status          := Ok;
+   end Decode_Mono_Stream;
+
+   procedure Decode_Raw_Blocks
+     (Data            : Byte_Array;
+      Start_Offset    : Natural;
+      Byte_Len        : Natural;
+      State           : in out ADPCM_Channel_State;
+      Out_PCM         : out I16_Array;
+      Samples_Written : out Natural;
+      Status          : out Status_Code)
+   is
+      Num_Blocks : constant Natural := Byte_Len / SPU_Block_Bytes;
+      Out_Pos    : Natural := 0;
+      Flags      : SPU_Flags;
+      pragma Unreferenced (Flags);
+   begin
+      Out_PCM := (others => 0);
+
+      for B in 0 .. Num_Blocks - 1 loop
+         if Out_PCM'Length - Out_Pos < Samples_Per_Block then
+            Samples_Written := Out_Pos;
+            Status          := Buffer_Too_Small;
+            return;
+         end if;
+
+         Decode_Block
+           (Data       => Data,
+            Offset     => Start_Offset + B * SPU_Block_Bytes,
+            State      => State,
+            Out_PCM    => Out_PCM,
+            Out_Offset => Out_Pos,
+            Flags      => Flags);
+         Out_Pos := Out_Pos + Samples_Per_Block;
+      end loop;
+
+      Samples_Written := Out_Pos;
+      Status          := Ok;
+   end Decode_Raw_Blocks;
+
+end PSX.Audio.SPU;
