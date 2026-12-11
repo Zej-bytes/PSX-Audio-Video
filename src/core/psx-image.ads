@@ -22,14 +22,16 @@ is
    --  Convert 5-bit PlayStation color channel (0..31) to 8-bit (0..255)
    --  with hardware-accurate rounding: (V * 255 + 15) / 31.
    function Expand_5_To_8 (V : U8) return U8
-     with Global => null,
-          Pre    => V <= 31;
+     with Global  => null,
+          Depends => (Expand_5_To_8'Result => V),
+          Pre     => V <= 31;
 
    function Expand_5_To_8 (V : U8) return U8 is
      (U8 ((U16 (V) * 255 + 15) / 31));
 
    --  Decode a 16-bit PSX color (bit 15 = STP, 14..10 = B, 9..5 = G, 4..0 = R).
    function Decode_PSX_Color_16 (Raw : U16; Mode : Alpha_Mode) return RGBA_Pixel
-     with Global => null;
+     with Global  => null,
+          Depends => (Decode_PSX_Color_16'Result => (Raw, Mode));
 
 end PSX.Image;

@@ -3,12 +3,26 @@ with Ada.Strings;
 with Ada.Strings.Fixed;
 with PSX.Audio;
 with PSX.Image.TIM;
+with PSX.Video;
 with PSX.Video.Variants;
 
 package body PSX.IO.Index_File is
 
-   use Ada.Strings;
-   use Ada.Strings.Fixed;
+   package SF renames Ada.Strings.Fixed;
+
+   function Sanitize_Field (S : String) return String is
+      Out_S : String := S;
+   begin
+      for I in Out_S'Range loop
+         if Out_S (I) = '|'
+           or else Out_S (I) = ASCII.CR
+           or else Out_S (I) = ASCII.LF
+         then
+            Out_S (I) := '_';
+         end if;
+      end loop;
+      return Out_S;
+   end Sanitize_Field;
 
    function Item_Display_Name (Item : PSX.Index.Disc_Item) return String is
    begin
@@ -28,10 +42,10 @@ package body PSX.IO.Index_File is
    begin
       Ada.Text_IO.Create (F, Ada.Text_IO.Out_File, Path);
       Ada.Text_IO.Put_Line (F, "PSXIDX v1");
-      Ada.Text_IO.Put_Line (F, "DISC|" & To_String (Catalog.Disc_Path));
-      Ada.Text_IO.Put_Line (F, "VOL|" & To_String (Catalog.Volume_ID));
+      Ada.Text_IO.Put_Line (F, "DISC|" & Sanitize_Field (To_String (Catalog.Disc_Path)));
+      Ada.Text_IO.Put_Line (F, "VOL|" & Sanitize_Field (To_String (Catalog.Volume_ID)));
       Ada.Text_IO.Put_Line (F, "FMT|" & PSX.CD.Sector_Format'Image (Catalog.Sector_Fmt));
-      Ada.Text_IO.Put_Line (F, "SECTORS|" & Trim (Sector_Count'Image (Catalog.Total_Sectors), Both));
+      Ada.Text_IO.Put_Line (F, "SECTORS|" & SF.Trim (Sector_Count'Image (Catalog.Total_Sectors), Ada.Strings.Both));
 
       for I in 0 .. Natural (Catalog.Items.Length) - 1 loop
          declare
@@ -40,27 +54,27 @@ package body PSX.IO.Index_File is
             Ada.Text_IO.Put_Line
               (F,
                "ITEM|"
-               & Trim (Natural'Image (It.ID), Both) & "|"
-               & Trim (Integer'Image (It.Parent_ID), Both) & "|"
+               & SF.Trim (Natural'Image (It.ID), Ada.Strings.Both) & "|"
+               & SF.Trim (Integer'Image (It.Parent_ID), Ada.Strings.Both) & "|"
                & PSX.Index.Item_Kind'Image (It.Kind) & "|"
-               & Item_Display_Name (It) & "|"
-               & Trim (Sector_Index'Image (It.Start_Sector), Both) & "|"
-               & Trim (Sector_Index'Image (It.End_Sector), Both) & "|"
-               & Trim (U64'Image (It.Byte_Size), Both) & "|"
+               & Sanitize_Field (Item_Display_Name (It)) & "|"
+               & SF.Trim (Sector_Index'Image (It.Start_Sector), Ada.Strings.Both) & "|"
+               & SF.Trim (Sector_Index'Image (It.End_Sector), Ada.Strings.Both) & "|"
+               & SF.Trim (U64'Image (It.Byte_Size), Ada.Strings.Both) & "|"
                & PSX.Video.Variants.Video_Variant'Image (It.Variant) & "|"
-               & Trim (Natural'Image (It.Width), Both) & "|"
-               & Trim (Natural'Image (It.Height), Both) & "|"
-               & Trim (Natural'Image (It.Frame_Count), Both) & "|"
-               & Trim (Positive'Image (It.FPS_Num), Both) & "|"
-               & Trim (PSX.Audio.Sample_Rate_Hz'Image (It.Sample_Rate), Both) & "|"
-               & Trim (PSX.Audio.Channel_Count'Image (It.Channels), Both) & "|"
-               & Trim (Positive'Image (It.Bits_Per_Sample), Both) & "|"
-               & Trim (U8'Image (It.XA_File_Number), Both) & "|"
-               & Trim (U8'Image (It.XA_Channel), Both) & "|"
-               & Trim (Natural'Image (It.TIM_Offset), Both) & "|"
+               & SF.Trim (Natural'Image (It.Width), Ada.Strings.Both) & "|"
+               & SF.Trim (Natural'Image (It.Height), Ada.Strings.Both) & "|"
+               & SF.Trim (Natural'Image (It.Frame_Count), Ada.Strings.Both) & "|"
+               & SF.Trim (Positive'Image (It.FPS_Num), Ada.Strings.Both) & "|"
+               & SF.Trim (PSX.Audio.Sample_Rate_Hz'Image (It.Sample_Rate), Ada.Strings.Both) & "|"
+               & SF.Trim (PSX.Audio.Channel_Count'Image (It.Channels), Ada.Strings.Both) & "|"
+               & SF.Trim (Positive'Image (It.Bits_Per_Sample), Ada.Strings.Both) & "|"
+               & SF.Trim (U8'Image (It.XA_File_Number), Ada.Strings.Both) & "|"
+               & SF.Trim (U8'Image (It.XA_Channel), Ada.Strings.Both) & "|"
+               & SF.Trim (Natural'Image (It.TIM_Offset), Ada.Strings.Both) & "|"
                & PSX.Image.TIM.TIM_BPP'Image (It.TIM_BPP) & "|"
-               & Trim (Positive'Image (It.TIM_Palettes), Both) & "|"
-               & Trim (Natural'Image (It.CDDA_Track), Both));
+               & SF.Trim (Positive'Image (It.TIM_Palettes), Ada.Strings.Both) & "|"
+               & SF.Trim (Natural'Image (It.CDDA_Track), Ada.Strings.Both));
          end;
       end loop;
 
@@ -73,6 +87,42 @@ package body PSX.IO.Index_File is
          end if;
          Status := IO_Error;
    end Save_Index;
+
+   use type PSX.Index.Item_Kind;
+
+   function Valid_Loaded_Item (It : PSX.Index.Disc_Item) return Boolean is
+   begin
+      if not It.Kind'Valid
+        or else not It.Variant'Valid
+        or else not It.TIM_BPP'Valid
+        or else not It.Parent_ID'Valid
+        or else not It.Sample_Rate'Valid
+        or else not It.Channels'Valid
+      then
+         return False;
+      end if;
+      if It.End_Sector < It.Start_Sector then
+         return False;
+      end if;
+      case It.Kind is
+         when PSX.Index.Kind_Image_TIM =>
+            return It.Width in 1 .. 4096
+              and then It.Height in 1 .. 4096
+              and then It.TIM_Offset < PSX.CD.Max_Sector_Size
+              and then It.TIM_Palettes <= 4096
+              and then It.Byte_Size <= 16 * 1024 * 1024;
+         when PSX.Index.Kind_Video_STR =>
+            return It.Width in 16 .. PSX.Video.Max_Video_Width
+              and then It.Height in 16 .. PSX.Video.Max_Video_Height
+              and then It.FPS_Num <= 240;
+         when PSX.Index.Kind_Audio_XA
+            | PSX.Index.Kind_Audio_CDDA
+            | PSX.Index.Kind_Audio_SPU =>
+            return It.Bits_Per_Sample in 4 | 8 | 16;
+         when others =>
+            return True;
+      end case;
+   end Valid_Loaded_Item;
 
    function Next_Field (Line : String; Pos : in out Positive) return String is
       Sep : Natural;
@@ -119,7 +169,7 @@ package body PSX.IO.Index_File is
       end if;
 
       declare
-         Magic : constant String := Trim (Ada.Text_IO.Get_Line (F), Both);
+         Magic : constant String := SF.Trim (Ada.Text_IO.Get_Line (F), Ada.Strings.Both);
       begin
          if Magic /= "PSXIDX v1" then
             Ada.Text_IO.Close (F);
@@ -134,58 +184,74 @@ package body PSX.IO.Index_File is
             Pos  : Positive := Line'First;
             Tag  : constant String := Next_Field (Line, Pos);
          begin
-            if Tag = "DISC" then
-               Catalog.Disc_Path := To_Unbounded_String (Next_Field (Line, Pos));
-            elsif Tag = "VOL" then
-               Catalog.Volume_ID := To_Unbounded_String (Next_Field (Line, Pos));
-            elsif Tag = "FMT" then
-               Catalog.Sector_Fmt := PSX.CD.Sector_Format'Value (Next_Field (Line, Pos));
-            elsif Tag = "SECTORS" then
-               Catalog.Total_Sectors := Sector_Count'Value (Next_Field (Line, Pos));
-            elsif Tag = "ITEM" then
-               declare
-                  It : PSX.Index.Disc_Item := (others => <>);
-                  Name_Str : Unbounded_String;
-               begin
-                  It.ID           := Natural'Value (Next_Field (Line, Pos));
-                  It.Parent_ID    := Integer'Value (Next_Field (Line, Pos));
-                  It.Kind         := PSX.Index.Item_Kind'Value (Next_Field (Line, Pos));
-                  Name_Str        := To_Unbounded_String (Next_Field (Line, Pos));
+            begin
+               if Tag = "DISC" then
+                  Catalog.Disc_Path := To_Unbounded_String (Next_Field (Line, Pos));
+               elsif Tag = "VOL" then
+                  Catalog.Volume_ID := To_Unbounded_String (Next_Field (Line, Pos));
+               elsif Tag = "FMT" then
+                  Catalog.Sector_Fmt := PSX.CD.Sector_Format'Value (Next_Field (Line, Pos));
+               elsif Tag = "SECTORS" then
+                  Catalog.Total_Sectors := Sector_Count'Value (Next_Field (Line, Pos));
+               elsif Tag = "ITEM" then
                   declare
-                     S   : constant String := To_String (Name_Str);
-                     Len : constant Natural := Natural'Min (S'Length, PSX.Index.Max_Item_Name);
+                     It       : PSX.Index.Disc_Item := (others => <>);
+                     Name_Str : Unbounded_String;
                   begin
-                     It.Name_Len := Len;
-                     for K in 0 .. Len - 1 loop
-                        It.Name (K + 1) := S (S'First + K);
-                     end loop;
-                  end;
-                  It.Start_Sector    := Sector_Index'Value (Next_Field (Line, Pos));
-                  It.End_Sector      := Sector_Index'Value (Next_Field (Line, Pos));
-                  It.Byte_Size       := U64'Value (Next_Field (Line, Pos));
-                  It.Variant         := PSX.Video.Variants.Video_Variant'Value (Next_Field (Line, Pos));
-                  It.Width           := Natural'Value (Next_Field (Line, Pos));
-                  It.Height          := Natural'Value (Next_Field (Line, Pos));
-                  It.Frame_Count     := Natural'Value (Next_Field (Line, Pos));
-                  It.FPS_Num         := Positive'Value (Next_Field (Line, Pos));
-                  It.Sample_Rate     := PSX.Audio.Sample_Rate_Hz'Value (Next_Field (Line, Pos));
-                  It.Channels        := PSX.Audio.Channel_Count'Value (Next_Field (Line, Pos));
-                  It.Bits_Per_Sample := Positive'Value (Next_Field (Line, Pos));
-                  It.XA_File_Number  := U8'Value (Next_Field (Line, Pos));
-                  It.XA_Channel      := U8'Value (Next_Field (Line, Pos));
-                  It.TIM_Offset      := Natural'Value (Next_Field (Line, Pos));
-                  It.TIM_BPP         := PSX.Image.TIM.TIM_BPP'Value (Next_Field (Line, Pos));
-                  It.TIM_Palettes    := Positive'Value (Next_Field (Line, Pos));
-                  declare
-                     Trk_Str : constant String := Next_Field (Line, Pos);
-                  begin
-                     if Trk_Str'Length > 0 then
-                        It.CDDA_Track := Natural'Value (Trk_Str);
+                     It.ID           := Natural'Value (Next_Field (Line, Pos));
+                     It.Parent_ID    := Integer'Value (Next_Field (Line, Pos));
+                     It.Kind         := PSX.Index.Item_Kind'Value (Next_Field (Line, Pos));
+                     Name_Str        := To_Unbounded_String (Next_Field (Line, Pos));
+                     declare
+                        S   : constant String := To_String (Name_Str);
+                        Len : constant Natural := Natural'Min (S'Length, PSX.Index.Max_Item_Name);
+                     begin
+                        It.Name_Len := Len;
+                        for K in 0 .. Len - 1 loop
+                           It.Name (K + 1) := S (S'First + K);
+                        end loop;
+                     end;
+                     It.Start_Sector    := Sector_Index'Value (Next_Field (Line, Pos));
+                     It.End_Sector      := Sector_Index'Value (Next_Field (Line, Pos));
+                     It.Byte_Size       := U64'Value (Next_Field (Line, Pos));
+                     It.Variant         := PSX.Video.Variants.Video_Variant'Value (Next_Field (Line, Pos));
+                     It.Width           := Natural'Value (Next_Field (Line, Pos));
+                     It.Height          := Natural'Value (Next_Field (Line, Pos));
+                     It.Frame_Count     := Natural'Value (Next_Field (Line, Pos));
+                     It.FPS_Num         := Positive'Value (Next_Field (Line, Pos));
+                     It.Sample_Rate     := PSX.Audio.Sample_Rate_Hz'Value (Next_Field (Line, Pos));
+                     It.Channels        := PSX.Audio.Channel_Count'Value (Next_Field (Line, Pos));
+                     It.Bits_Per_Sample := Positive'Value (Next_Field (Line, Pos));
+                     It.XA_File_Number  := U8'Value (Next_Field (Line, Pos));
+                     It.XA_Channel      := U8'Value (Next_Field (Line, Pos));
+                     It.TIM_Offset      := Natural'Value (Next_Field (Line, Pos));
+                     It.TIM_BPP         := PSX.Image.TIM.TIM_BPP'Value (Next_Field (Line, Pos));
+                     It.TIM_Palettes    := Positive'Value (Next_Field (Line, Pos));
+                     declare
+                        Trk_Str : constant String := Next_Field (Line, Pos);
+                     begin
+                        if Trk_Str'Length > 0 then
+                           It.CDDA_Track := Natural'Value (Trk_Str);
+                        end if;
+                     end;
+                     if not Valid_Loaded_Item (It)
+                       or else Natural (Catalog.Items.Length) >= PSX.Index.Max_Index_Items
+                     then
+                        Ada.Text_IO.Close (F);
+                        Status := Invalid_Format;
+                        return;
                      end if;
+                     Catalog.Items.Append (It);
                   end;
-                  Catalog.Items.Append (It);
-               end;
-            end if;
+               end if;
+            exception
+               when others =>
+                  if Ada.Text_IO.Is_Open (F) then
+                     Ada.Text_IO.Close (F);
+                  end if;
+                  Status := Invalid_Format;
+                  return;
+            end;
          end;
       end loop;
 

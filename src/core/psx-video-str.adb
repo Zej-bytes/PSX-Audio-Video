@@ -99,8 +99,8 @@ is
       if Hdr.Chunk_Index = 0 then
          A.Active          := True;
          A.Frame_Number    := Hdr.Frame_Number;
-         A.Expected_Chunks := Hdr.Chunk_Count;
          A.Next_Chunk      := 0;
+         A.Expected_Chunks := Hdr.Chunk_Count;
          A.Width           := Hdr.Width;
          A.Height          := Hdr.Height;
          A.BS_Hdr          := Hdr.BS_Hdr;
@@ -108,7 +108,9 @@ is
          A.First_Sector    := Sector_Num;
       elsif not A.Active
         or else Hdr.Frame_Number /= A.Frame_Number
+        or else Hdr.Chunk_Count /= A.Expected_Chunks
         or else Hdr.Chunk_Index /= A.Next_Chunk
+        or else A.Next_Chunk >= A.Expected_Chunks
       then
          Reset_Assembler (A);
          Status := Invalid_Format;
@@ -116,13 +118,13 @@ is
       end if;
 
       Dst_Off := A.Bytes_Filled;
-      if Dst_Off > Frame_Buf'Length then
+      if Dst_Off > Frame_Buf'Length or else Frame_Buf'Length - Dst_Off < Payload_Len then
          Reset_Assembler (A);
          Status := Buffer_Too_Small;
          return;
       end if;
 
-      Copy_Len := Natural'Min (Payload_Len, Frame_Buf'Length - Dst_Off);
+      Copy_Len := Payload_Len;
       for I in 0 .. Copy_Len - 1 loop
          Frame_Buf (Dst_Off + I) := Sector_Data (STR_Header_Size + I);
       end loop;

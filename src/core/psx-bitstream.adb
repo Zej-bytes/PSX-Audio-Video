@@ -26,6 +26,7 @@ is
          loop
             pragma Loop_Invariant (R.Byte_Pos <= Data'Length);
             pragma Loop_Invariant (R.Bit_Cnt <= 48);
+            pragma Loop_Variant (Increases => R.Byte_Pos);
             W := U64 (Data (R.Byte_Pos))
                  or Shift_Left (U64 (Data (R.Byte_Pos + 1)), 8);
             R.Bit_Buf := Shift_Left (R.Bit_Buf, 16) or W;
@@ -39,6 +40,7 @@ is
          loop
             pragma Loop_Invariant (R.Byte_Pos <= Data'Length);
             pragma Loop_Invariant (R.Bit_Cnt <= 56);
+            pragma Loop_Variant (Increases => R.Byte_Pos);
             W := U64 (Data (R.Byte_Pos));
             R.Bit_Buf := Shift_Left (R.Bit_Buf, 8) or W;
             R.Bit_Cnt := R.Bit_Cnt + 8;
@@ -50,14 +52,24 @@ is
    function Extract_Top (Bit_Buf : U64; Bit_Cnt : Natural; Count : Bit_Width)
      return U32
      with Global => null,
-          Pre    => Bit_Cnt <= 64 and then Count <= Bit_Cnt
+          Pre    => Bit_Cnt <= 64 and then Count <= Bit_Cnt,
+          Post   => (if Count <= 16 then Extract_Top'Result <= 2 ** Count - 1)
    is
       Shifted : constant U64 := Shift_Right (Bit_Buf, Bit_Cnt - Count);
       Mask    : constant U64 :=
         (if Count = 32 then 16#FFFF_FFFF#
          else Shift_Left (U64'(1), Count) - 1);
+      Masked  : constant U64 := Shifted and Mask;
    begin
-      return U32 (Shifted and Mask);
+      if Count <= 16 then
+         declare
+            Bound : constant U64 := U64 (U32'(2) ** Count - 1);
+            Out_V : constant U32 := U32 (Masked and Bound);
+         begin
+            return Out_V;
+         end;
+      end if;
+      return U32 (Masked);
    end Extract_Top;
 
    procedure Peek_Bits

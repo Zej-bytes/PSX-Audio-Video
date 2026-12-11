@@ -32,8 +32,10 @@ is
      (Sector_Data : Byte_Array;
       Info        : out PVD_Info;
       Status      : out Status_Code)
-     with Global => null,
-          Pre    => Sector_Data'First = 0;
+     with Global  => null,
+          Depends => (Info   => Sector_Data,
+                      Status => Sector_Data),
+          Pre     => Sector_Data'First = 0;
 
    --  Parse directory records from a single 2048-byte ISO-9660 directory sector,
    --  skipping "." (0x00) and ".." (0x01) entries and stripping ";1" version suffixes.
@@ -42,9 +44,12 @@ is
       Entries     : out Dir_Entry_Array;
       Count       : out Natural;
       Status      : out Status_Code)
-     with Global => null,
-          Pre    => Sector_Data'First = 0
-                    and then Entries'First = 0,
-          Post   => Count <= Entries'Length;
+     with Global  => null,
+          Depends => (Entries => (Sector_Data, Entries),
+                      Count   => (Sector_Data, Entries),
+                      Status  => (Sector_Data, Entries)),
+          Pre     => Sector_Data'First = 0
+                     and then Entries'First = 0,
+          Post    => Count <= Entries'Length;
 
 end PSX.CD.ISO9660;

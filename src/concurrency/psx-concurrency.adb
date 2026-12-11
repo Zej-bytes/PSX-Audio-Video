@@ -3,16 +3,16 @@ with System.Multiprocessors;
 package body PSX.Concurrency is
 
    function Default_Worker_Count (Requested : Natural := 0) return Positive is
-      CPUs : constant Natural := Natural (System.Multiprocessors.Number_Of_CPUs);
+      CPUs      : constant Natural := Natural (System.Multiprocessors.Number_Of_CPUs);
+      Phys_Est  : constant Positive :=
+        (if CPUs >= 4 then CPUs / 2 elsif CPUs <= 1 then 1 else CPUs);
    begin
       if Requested > 0 then
          return Natural'Min (Requested, 64);
-      elsif CPUs <= 1 then
-         return 1;
-      elsif CPUs > 16 then
+      elsif Phys_Est > 16 then
          return 16;
       else
-         return CPUs;
+         return Phys_Est;
       end if;
    end Default_Worker_Count;
 

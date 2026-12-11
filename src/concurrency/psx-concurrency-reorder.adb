@@ -15,15 +15,25 @@ package body PSX.Concurrency.Reorder is
       end Acquire_Credit;
 
       procedure Put (Seq : Natural; Item : Element_Type) is
+         Dummy : Boolean;
+      begin
+         Put (Seq, Item, Dummy);
+      end Put;
+
+      procedure Put (Seq : Natural; Item : Element_Type; Accepted : out Boolean) is
          Slot : Slot_Index;
       begin
+         Accepted := False;
          if Aborted then
             return;
          end if;
-         if Seq >= Next_Out and then Seq < Next_Out + Window_Size then
-            Slot         := Seq mod Window_Size;
-            Data (Slot)  := Item;
-            Ready (Slot) := True;
+         if Seq >= Next_Out and then Seq - Next_Out < Window_Size then
+            Slot := Seq mod Window_Size;
+            if not Ready (Slot) then
+               Data (Slot)  := Item;
+               Ready (Slot) := True;
+               Accepted     := True;
+            end if;
          end if;
       end Put;
 
@@ -64,6 +74,19 @@ package body PSX.Concurrency.Reorder is
          Closed    := True;
          In_Flight := 0;
       end Abort_All;
+
+      procedure Drain_Unconsumed (Item : out Element_Type; Got_Item : out Boolean) is
+      begin
+         for Slot in Slot_Index loop
+            if Ready (Slot) then
+               Item         := Data (Slot);
+               Ready (Slot) := False;
+               Got_Item     := True;
+               return;
+            end if;
+         end loop;
+         Got_Item := False;
+      end Drain_Unconsumed;
 
       procedure Reset is
       begin

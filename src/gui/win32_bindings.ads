@@ -5,40 +5,45 @@ with System;
 
 package Win32_Bindings is
 
-   use Interfaces;
-   use Interfaces.C;
-   use Interfaces.C.Strings;
-
-   subtype HANDLE    is System.Address;
-   subtype HWND      is System.Address;
-   subtype HINSTANCE is System.Address;
-   subtype HMENU     is System.Address;
-   subtype HDC       is System.Address;
-   subtype HICON     is System.Address;
-   subtype HCURSOR   is System.Address;
-   subtype HBRUSH    is System.Address;
-   subtype HFONT     is System.Address;
-   subtype HGDIOBJ   is System.Address;
-   subtype HBITMAP   is System.Address;
-   subtype HRSRC     is System.Address;
-   subtype HGLOBAL   is System.Address;
-   subtype HWAVEOUT  is System.Address;
-   subtype GpImage   is System.Address;
+   subtype HANDLE     is System.Address;
+   subtype HWND       is System.Address;
+   subtype HINSTANCE  is System.Address;
+   subtype HMENU      is System.Address;
+   subtype HDC        is System.Address;
+   subtype HICON      is System.Address;
+   subtype HCURSOR    is System.Address;
+   subtype HBRUSH     is System.Address;
+   subtype HFONT      is System.Address;
+   subtype HGDIOBJ    is System.Address;
+   subtype HBITMAP    is System.Address;
+   subtype HRSRC      is System.Address;
+   subtype HGLOBAL    is System.Address;
+   subtype HWAVEOUT   is System.Address;
+   subtype GpImage    is System.Address;
    subtype GpGraphics is System.Address;
-   subtype IStream   is System.Address;
+   subtype IStream    is System.Address;
 
-   subtype UINT      is Unsigned_32;
-   subtype DWORD     is Unsigned_32;
-   subtype WORD      is Unsigned_16;
-   subtype WIN_LONG  is Integer_32;
-   subtype BOOL      is Integer_32;
-   subtype COLORREF  is Unsigned_32;
-   subtype HRESULT   is Integer_32;
-   subtype GpStatus  is Integer_32;
-   subtype WPARAM    is Unsigned_64;
-   subtype LPARAM    is Integer_64;
-   subtype LRESULT   is Integer_64;
-   subtype MMRESULT  is Unsigned_32;
+   subtype UINT      is Interfaces.Unsigned_32;
+   subtype DWORD     is Interfaces.Unsigned_32;
+   subtype WORD      is Interfaces.Unsigned_16;
+   subtype WIN_LONG  is Interfaces.Integer_32;
+   subtype BOOL      is Interfaces.Integer_32;
+   subtype COLORREF  is Interfaces.Unsigned_32;
+   subtype HRESULT   is Interfaces.Integer_32;
+   subtype GpStatus  is Interfaces.Integer_32;
+   subtype WPARAM    is Interfaces.Unsigned_64;
+   subtype LPARAM    is Interfaces.Integer_64;
+   subtype LRESULT   is Interfaces.Integer_64;
+   subtype MMRESULT  is Interfaces.Unsigned_32;
+   use type Interfaces.Unsigned_32;
+   use type Interfaces.C.int;
+
+   --  UTF-16LE wide-character support for Win32 Unicode (*W) APIs
+   subtype Win_WCHAR is Interfaces.Unsigned_16;
+   type Win_WCHAR_Array is array (Natural range <>) of aliased Win_WCHAR
+     with Convention => C;
+   WCHAR_Nul : constant Win_WCHAR := 0;
+   CP_UTF8   : constant UINT  := 65001;
 
    Null_Handle : constant System.Address := System.Null_Address;
 
@@ -52,18 +57,18 @@ package Win32_Bindings is
    WS_EX_CLIENTEDGE    : constant DWORD := 16#0000_0200#;
 
    --  ListBox styles & messages
-   LBS_NOTIFY          : constant DWORD := 16#0001#;
+   LBS_NOTIFY           : constant DWORD := 16#0001#;
    LBS_NOINTEGRALHEIGHT : constant DWORD := 16#0100#;
-   LBS_EXTENDEDSEL     : constant DWORD := 16#0800#; -- Shift/Ctrl multi-select
-   LB_ADDSTRING        : constant UINT  := 16#0180#;
-   LB_RESETCONTENT     : constant UINT  := 16#0184#;
-   LB_GETSEL           : constant UINT  := 16#0187#;
-   LB_GETCURSEL        : constant UINT  := 16#0188#;
-   LB_SETCURSEL        : constant UINT  := 16#0186#;
-   LB_GETSELCOUNT      : constant UINT  := 16#0190#;
-   LB_GETSELITEMS      : constant UINT  := 16#0191#;
-   LB_GETCARETINDEX    : constant UINT  := 16#019F#;
-   LBN_SELCHANGE       : constant WORD  := 1;
+   LBS_EXTENDEDSEL      : constant DWORD := 16#0800#; -- Shift/Ctrl multi-select
+   LB_ADDSTRING         : constant UINT  := 16#0180#;
+   LB_RESETCONTENT      : constant UINT  := 16#0184#;
+   LB_GETSEL            : constant UINT  := 16#0187#;
+   LB_GETCURSEL         : constant UINT  := 16#0188#;
+   LB_SETCURSEL         : constant UINT  := 16#0186#;
+   LB_GETSELCOUNT       : constant UINT  := 16#0190#;
+   LB_GETSELITEMS       : constant UINT  := 16#0191#;
+   LB_GETCARETINDEX     : constant UINT  := 16#019F#;
+   LBN_SELCHANGE        : constant WORD  := 1;
 
    --  Button styles & checkbox messages
    BS_PUSHBUTTON       : constant DWORD := 16#0000#;
@@ -103,20 +108,27 @@ package Win32_Bindings is
    WM_SETFONT          : constant UINT := 16#0030#;
    WM_COMMAND          : constant UINT := 16#0111#;
    WM_TIMER            : constant UINT := 16#0113#;
+   WM_DPICHANGED       : constant UINT := 16#02E0#;
    WM_APP              : constant UINT := 16#8000#;
 
    --  Misc constants
-   CW_USEDEFAULT       : constant int  := -2147483648;
-   SW_SHOW             : constant int  := 5;
+   CW_USEDEFAULT       : constant Interfaces.C.int  := -2147483648;
+   SW_SHOW             : constant Interfaces.C.int  := 5;
+   SWP_NOZORDER        : constant UINT := 16#0004#;
+   SWP_NOACTIVATE      : constant UINT := 16#0010#;
+   LOGPIXELSX          : constant Interfaces.C.int  := 88;
+   FW_NORMAL           : constant Interfaces.C.int  := 400;
+   DEFAULT_CHARSET     : constant DWORD := 1;
+   CLEARTYPE_QUALITY   : constant DWORD := 5;
    CS_HREDRAW          : constant UINT := 16#0002#;
    CS_VREDRAW          : constant UINT := 16#0001#;
-   COLOR_BTNFACE       : constant int  := 15;
-   DEFAULT_GUI_FONT    : constant int  := 17;
+   COLOR_BTNFACE       : constant Interfaces.C.int  := 15;
+   DEFAULT_GUI_FONT    : constant Interfaces.C.int  := 17;
    BI_RGB              : constant DWORD := 0;
    DIB_RGB_COLORS      : constant UINT := 0;
    SRCCOPY             : constant DWORD := 16#00CC_0020#;
-   HALFTONE            : constant int  := 4;
-   TRANSPARENT         : constant int  := 1;
+   HALFTONE            : constant Interfaces.C.int  := 4;
+   TRANSPARENT         : constant Interfaces.C.int  := 1;
    MB_OK               : constant UINT := 16#0000#;
    MB_ICONERROR        : constant UINT := 16#0010#;
    MB_ICONINFORMATION  : constant UINT := 16#0040#;
@@ -131,24 +143,24 @@ package Win32_Bindings is
    WHDR_DONE           : constant DWORD := 16#0000_0001#;
 
    --  Win32 Resource / Global Memory / GDI+ constants
-   RT_RCDATA                        : constant Unsigned_64 := 10;
-   GMEM_MOVEABLE                    : constant UINT := 16#0002#;
-   PropertyTagFrameDelay            : constant UINT := 16#5100#;
-   InterpolationModeHighQualityBicubic : constant int := 7;
+   RT_RCDATA                           : constant Interfaces.Unsigned_64 := 10;
+   GMEM_MOVEABLE                       : constant UINT := 16#0002#;
+   PropertyTagFrameDelay               : constant UINT := 16#5100#;
+   InterpolationModeHighQualityBicubic : constant Interfaces.C.int := 7;
 
-   type Byte_8 is array (0 .. 7) of Unsigned_8
+   type Byte_8 is array (0 .. 7) of Interfaces.Unsigned_8
      with Convention => C;
 
    type GUID is record
-      Data1 : Unsigned_32 := 0;
-      Data2 : Unsigned_16 := 0;
-      Data3 : Unsigned_16 := 0;
+      Data1 : Interfaces.Unsigned_32 := 0;
+      Data2 : Interfaces.Unsigned_16 := 0;
+      Data3 : Interfaces.Unsigned_16 := 0;
       Data4 : Byte_8      := (others => 0);
    end record
      with Convention => C;
 
    type GdiplusStartupInput is record
-      GdiplusVersion           : Unsigned_32    := 1;
+      GdiplusVersion           : Interfaces.Unsigned_32 := 1;
       DebugEventCallback       : System.Address := System.Null_Address;
       SuppressBackgroundThread : BOOL           := 0;
       SuppressExternalCodecs   : BOOL           := 0;
@@ -156,16 +168,16 @@ package Win32_Bindings is
      with Convention => C;
 
    type GpPropertyItem is record
-      Id     : Unsigned_32    := 0;
-      Length : Unsigned_32    := 0;
-      Kind   : Unsigned_16    := 0;
+      Id     : Interfaces.Unsigned_32 := 0;
+      Length : Interfaces.Unsigned_32 := 0;
+      Kind   : Interfaces.Unsigned_16 := 0;
       Value  : System.Address := System.Null_Address;
    end record
      with Convention => C;
 
    type WNDPROC is access function
-     (Wnd    : HWND;
-      Msg    : UINT;
+     (Wnd     : HWND;
+      Msg     : UINT;
       W_Param : WPARAM;
       L_Param : LPARAM) return LRESULT
      with Convention => Stdcall;
@@ -184,18 +196,18 @@ package Win32_Bindings is
    end record
      with Convention => C;
 
-   type WNDCLASSEXA is record
+   type WNDCLASSEXW is record
       cbSize        : UINT := 80;
       style         : UINT := 0;
       lpfnWndProc   : WNDPROC := null;
-      cbClsExtra    : int := 0;
-      cbWndExtra    : int := 0;
+      cbClsExtra    : Interfaces.C.int := 0;
+      cbWndExtra    : Interfaces.C.int := 0;
       hInstance     : Win32_Bindings.HINSTANCE := Null_Handle;
       hIcon         : Win32_Bindings.HICON := Null_Handle;
       hCursor       : Win32_Bindings.HCURSOR := Null_Handle;
       hbrBackground : HBRUSH := Null_Handle;
-      lpszMenuName  : chars_ptr := Null_Ptr;
-      lpszClassName : chars_ptr := Null_Ptr;
+      lpszMenuName  : System.Address := System.Null_Address;
+      lpszClassName : System.Address := System.Null_Address;
       hIconSm       : Win32_Bindings.HICON := Null_Handle;
    end record
      with Convention => C;
@@ -210,7 +222,7 @@ package Win32_Bindings is
    end record
      with Convention => C;
 
-   type Paint_Reserved is array (0 .. 31) of Unsigned_8;
+   type Paint_Reserved is array (0 .. 31) of Interfaces.Unsigned_8;
    type PAINTSTRUCT is record
       hdc         : Win32_Bindings.HDC := Null_Handle;
       fErase      : BOOL := 0;
@@ -236,7 +248,7 @@ package Win32_Bindings is
    end record
      with Convention => C;
 
-   type OPENFILENAMEA is record
+   type OPENFILENAMEW is record
       lStructSize       : DWORD := 152;
       hwndOwner         : HWND := Null_Handle;
       hInstance         : Win32_Bindings.HINSTANCE := Null_Handle;
@@ -269,6 +281,7 @@ package Win32_Bindings is
    end record
      with Convention => C;
 
+   --  Exact 18-byte packed WinMM WAVEFORMATEX matching <mmsystem.h> pshpack1 layout.
    type WAVEFORMATEX is record
       wFormatTag      : WORD  := WAVE_FORMAT_PCM;
       nChannels       : WORD  := 2;
@@ -278,75 +291,110 @@ package Win32_Bindings is
       wBitsPerSample  : WORD  := 16;
       cbSize          : WORD  := 0;
    end record
-     with Convention => C;
+     with Pack,
+          Size       => 18 * 8,
+          Convention => C;
 
+   --  Volatile because the WinMM audio driver asynchronously mutates dwFlags (WHDR_DONE)
+   --  from a background OS thread while Ada polls/waits on completion.
    type WAVEHDR is record
       lpData          : System.Address := System.Null_Address;
       dwBufferLength  : DWORD := 0;
       dwBytesRecorded : DWORD := 0;
-      dwUser          : Unsigned_64 := 0;
+      dwUser          : Interfaces.Unsigned_64 := 0;
       dwFlags         : DWORD := 0;
       dwLoops         : DWORD := 0;
       lpNext          : System.Address := System.Null_Address;
-      reserved        : Unsigned_64 := 0;
+      reserved        : Interfaces.Unsigned_64 := 0;
    end record
-     with Convention => C;
+     with Convention       => C,
+          Volatile,
+          Async_Readers    => True,
+          Async_Writers    => True,
+          Effective_Reads  => False,
+          Effective_Writes => False;
 
-   --  Kernel32 / User32 / GDI32 / ComCtl32 / ComDlg32 / WinMM imports
-   function GetModuleHandleA (Name : chars_ptr) return HINSTANCE
-     with Import, Convention => Stdcall, External_Name => "GetModuleHandleA";
+   --  UTF-8 <-> UTF-16LE conversion helpers backed by Kernel32 MultiByteToWideChar / WideCharToMultiByte
+   function UTF8_To_Wide_Nul (S : String) return Win_WCHAR_Array;
+   function UTF8_Filter_To_Wide (Filter : String) return Win_WCHAR_Array;
+   function Wide_To_UTF8 (Buf : Win_WCHAR_Array; Max_Len : Natural) return String;
 
-   function LoadCursorA (Inst : HINSTANCE; Name : Unsigned_64) return HCURSOR
-     with Import, Convention => Stdcall, External_Name => "LoadCursorA";
+   --  Kernel32 UTF-8 / UTF-16 conversion imports
+   function MultiByteToWideChar
+     (Code_Page      : UINT;
+      Flags          : DWORD;
+      Multi_Byte_Str : System.Address;
+      Multi_Byte_Len : Interfaces.C.int;
+      Wide_Char_Str  : System.Address;
+      Wide_Char_Len  : Interfaces.C.int) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "MultiByteToWideChar";
 
-   function GetSysColorBrush (Index : int) return HBRUSH
+   function WideCharToMultiByte
+     (Code_Page      : UINT;
+      Flags          : DWORD;
+      Wide_Char_Str  : System.Address;
+      Wide_Char_Len  : Interfaces.C.int;
+      Multi_Byte_Str : System.Address;
+      Multi_Byte_Len : Interfaces.C.int;
+      Default_Char   : System.Address;
+      Used_Default   : System.Address) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "WideCharToMultiByte";
+
+   --  Kernel32 / User32 / GDI32 / ComCtl32 / ComDlg32 / WinMM Unicode (*W) imports
+   function GetModuleHandleW (Name : System.Address) return HINSTANCE
+     with Import, Convention => Stdcall, External_Name => "GetModuleHandleW";
+
+   function LoadCursorW (Inst : HINSTANCE; Name : Interfaces.Unsigned_64) return HCURSOR
+     with Import, Convention => Stdcall, External_Name => "LoadCursorW";
+
+   function GetSysColorBrush (Index : Interfaces.C.int) return HBRUSH
      with Import, Convention => Stdcall, External_Name => "GetSysColorBrush";
 
-   function RegisterClassExA (WC : access WNDCLASSEXA) return WORD
-     with Import, Convention => Stdcall, External_Name => "RegisterClassExA";
+   function RegisterClassExW (WC : access WNDCLASSEXW) return WORD
+     with Import, Convention => Stdcall, External_Name => "RegisterClassExW";
 
-   function CreateWindowExA
+   function CreateWindowExW
      (ExStyle    : DWORD;
-      ClassName  : chars_ptr;
-      WindowName : chars_ptr;
+      ClassName  : System.Address;
+      WindowName : System.Address;
       Style      : DWORD;
-      X, Y, W, H : int;
+      X, Y, W, H : Interfaces.C.int;
       Parent     : HWND;
       Menu       : HMENU;
       Inst       : HINSTANCE;
       Param      : System.Address) return HWND
-     with Import, Convention => Stdcall, External_Name => "CreateWindowExA";
+     with Import, Convention => Stdcall, External_Name => "CreateWindowExW";
 
-   function ShowWindow (Wnd : HWND; CmdShow : int) return BOOL
+   function ShowWindow (Wnd : HWND; CmdShow : Interfaces.C.int) return BOOL
      with Import, Convention => Stdcall, External_Name => "ShowWindow";
 
    function UpdateWindow (Wnd : HWND) return BOOL
      with Import, Convention => Stdcall, External_Name => "UpdateWindow";
 
-   function GetMessageA
+   function GetMessageW
      (M : access MSG; Wnd : HWND; FilterMin, FilterMax : UINT) return BOOL
-     with Import, Convention => Stdcall, External_Name => "GetMessageA";
+     with Import, Convention => Stdcall, External_Name => "GetMessageW";
 
    function TranslateMessage (M : access MSG) return BOOL
      with Import, Convention => Stdcall, External_Name => "TranslateMessage";
 
-   function DispatchMessageA (M : access MSG) return LRESULT
-     with Import, Convention => Stdcall, External_Name => "DispatchMessageA";
+   function DispatchMessageW (M : access MSG) return LRESULT
+     with Import, Convention => Stdcall, External_Name => "DispatchMessageW";
 
-   function DefWindowProcA
+   function DefWindowProcW
      (Wnd : HWND; Msg : UINT; W : WPARAM; L : LPARAM) return LRESULT
-     with Import, Convention => Stdcall, External_Name => "DefWindowProcA";
+     with Import, Convention => Stdcall, External_Name => "DefWindowProcW";
 
-   procedure PostQuitMessage (ExitCode : int)
+   procedure PostQuitMessage (ExitCode : Interfaces.C.int)
      with Import, Convention => Stdcall, External_Name => "PostQuitMessage";
 
-   function PostMessageA
+   function PostMessageW
      (Wnd : HWND; Msg : UINT; W : WPARAM; L : LPARAM) return BOOL
-     with Import, Convention => Stdcall, External_Name => "PostMessageA";
+     with Import, Convention => Stdcall, External_Name => "PostMessageW";
 
-   function SendMessageA
+   function SendMessageW
      (Wnd : HWND; Msg : UINT; W : WPARAM; L : LPARAM) return LRESULT
-     with Import, Convention => Stdcall, External_Name => "SendMessageA";
+     with Import, Convention => Stdcall, External_Name => "SendMessageW";
 
    function InvalidateRect (Wnd : HWND; R : System.Address; Erase : BOOL) return BOOL
      with Import, Convention => Stdcall, External_Name => "InvalidateRect";
@@ -357,78 +405,78 @@ package Win32_Bindings is
    function EndPaint (Wnd : HWND; PS : access PAINTSTRUCT) return BOOL
      with Import, Convention => Stdcall, External_Name => "EndPaint";
 
-   function FillRect (DC : HDC; R : access RECT; Br : HBRUSH) return int
+   function FillRect (DC : HDC; R : access RECT; Br : HBRUSH) return Interfaces.C.int
      with Import, Convention => Stdcall, External_Name => "FillRect";
 
    function GetClientRect (Wnd : HWND; R : access RECT) return BOOL
      with Import, Convention => Stdcall, External_Name => "GetClientRect";
 
    function MoveWindow
-     (Wnd : HWND; X, Y, W, H : int; Repaint : BOOL) return BOOL
+     (Wnd : HWND; X, Y, W, H : Interfaces.C.int; Repaint : BOOL) return BOOL
      with Import, Convention => Stdcall, External_Name => "MoveWindow";
 
-   function SetWindowTextA (Wnd : HWND; Text : chars_ptr) return BOOL
-     with Import, Convention => Stdcall, External_Name => "SetWindowTextA";
+   function SetWindowTextW (Wnd : HWND; Text : System.Address) return BOOL
+     with Import, Convention => Stdcall, External_Name => "SetWindowTextW";
 
-   function GetWindowTextLengthA (Wnd : HWND) return int
-     with Import, Convention => Stdcall, External_Name => "GetWindowTextLengthA";
+   function GetWindowTextLengthW (Wnd : HWND) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "GetWindowTextLengthW";
 
-   function GetWindowTextA
-     (Wnd : HWND; Buf : System.Address; Max_Count : int) return int
-     with Import, Convention => Stdcall, External_Name => "GetWindowTextA";
+   function GetWindowTextW
+     (Wnd : HWND; Buf : System.Address; Max_Count : Interfaces.C.int) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "GetWindowTextW";
 
    function EnableWindow (Wnd : HWND; Enable : BOOL) return BOOL
      with Import, Convention => Stdcall, External_Name => "EnableWindow";
 
-   function MessageBoxA
-     (Wnd : HWND; Text : chars_ptr; Caption : chars_ptr; Flags : UINT) return int
-     with Import, Convention => Stdcall, External_Name => "MessageBoxA";
+   function MessageBoxW
+     (Wnd : HWND; Text : System.Address; Caption : System.Address; Flags : UINT) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "MessageBoxW";
 
    function SetTimer
-     (Wnd : HWND; ID : Unsigned_64; Elapse : UINT; Proc : System.Address) return Unsigned_64
+     (Wnd : HWND; ID : Interfaces.Unsigned_64; Elapse : UINT; Proc : System.Address) return Interfaces.Unsigned_64
      with Import, Convention => Stdcall, External_Name => "SetTimer";
 
-   function KillTimer (Wnd : HWND; ID : Unsigned_64) return BOOL
+   function KillTimer (Wnd : HWND; ID : Interfaces.Unsigned_64) return BOOL
      with Import, Convention => Stdcall, External_Name => "KillTimer";
 
-   function GetStockObject (Index : int) return HGDIOBJ
+   function GetStockObject (Index : Interfaces.C.int) return HGDIOBJ
      with Import, Convention => Stdcall, External_Name => "GetStockObject";
 
-   function SetStretchBltMode (DC : HDC; Mode : int) return int
+   function SetStretchBltMode (DC : HDC; Mode : Interfaces.C.int) return Interfaces.C.int
      with Import, Convention => Stdcall, External_Name => "SetStretchBltMode";
 
    function StretchDIBits
      (DC       : HDC;
-      XDest, YDest, DestW, DestH : int;
-      XSrc, YSrc, SrcW, SrcH     : int;
+      XDest, YDest, DestW, DestH : Interfaces.C.int;
+      XSrc, YSrc, SrcW, SrcH     : Interfaces.C.int;
       Bits     : System.Address;
       BI       : access BITMAPINFOHEADER;
       Usage    : UINT;
-      ROP      : DWORD) return int
+      ROP      : DWORD) return Interfaces.C.int
      with Import, Convention => Stdcall, External_Name => "StretchDIBits";
 
-   function SetBkMode (DC : HDC; Mode : int) return int
+   function SetBkMode (DC : HDC; Mode : Interfaces.C.int) return Interfaces.C.int
      with Import, Convention => Stdcall, External_Name => "SetBkMode";
 
-   function TextOutA
-     (DC : HDC; X, Y : int; S : chars_ptr; Len : int) return BOOL
-     with Import, Convention => Stdcall, External_Name => "TextOutA";
+   function TextOutW
+     (DC : HDC; X, Y : Interfaces.C.int; S : System.Address; Len : Interfaces.C.int) return BOOL
+     with Import, Convention => Stdcall, External_Name => "TextOutW";
 
    function InitCommonControlsEx (ICC : access INITCOMMONCONTROLSEX_Rec) return BOOL
      with Import, Convention => Stdcall, External_Name => "InitCommonControlsEx";
 
-   function GetOpenFileNameA (OFN : access OPENFILENAMEA) return BOOL
-     with Import, Convention => Stdcall, External_Name => "GetOpenFileNameA";
+   function GetOpenFileNameW (OFN : access OPENFILENAMEW) return BOOL
+     with Import, Convention => Stdcall, External_Name => "GetOpenFileNameW";
 
-   function GetSaveFileNameA (OFN : access OPENFILENAMEA) return BOOL
-     with Import, Convention => Stdcall, External_Name => "GetSaveFileNameA";
+   function GetSaveFileNameW (OFN : access OPENFILENAMEW) return BOOL
+     with Import, Convention => Stdcall, External_Name => "GetSaveFileNameW";
 
    function waveOutOpen
      (Out_Handle : access HWAVEOUT;
       Device_ID  : UINT;
       Format     : access WAVEFORMATEX;
-      Callback   : Unsigned_64;
-      Instance   : Unsigned_64;
+      Callback   : Interfaces.Unsigned_64;
+      Instance   : Interfaces.Unsigned_64;
       Flags      : DWORD) return MMRESULT
      with Import, Convention => Stdcall, External_Name => "waveOutOpen";
 
@@ -457,7 +505,7 @@ package Win32_Bindings is
    function DeleteDC (DC : HDC) return BOOL
      with Import, Convention => Stdcall, External_Name => "DeleteDC";
 
-   function CreateCompatibleBitmap (DC : HDC; W, H : int) return HBITMAP
+   function CreateCompatibleBitmap (DC : HDC; W, H : Interfaces.C.int) return HBITMAP
      with Import, Convention => Stdcall, External_Name => "CreateCompatibleBitmap";
 
    function SelectObject (DC : HDC; Obj : HGDIOBJ) return HGDIOBJ
@@ -471,20 +519,54 @@ package Win32_Bindings is
 
    function BitBlt
      (DestDC : HDC;
-      X, Y, W, H : int;
+      X, Y, W, H : Interfaces.C.int;
       SrcDC : HDC;
-      XSrc, YSrc : int;
+      XSrc, YSrc : Interfaces.C.int;
       ROP : DWORD) return BOOL
      with Import, Convention => Stdcall, External_Name => "BitBlt";
 
-   --  Kernel32 resource, executable path, and global memory imports
-   function GetModuleFileNameA
-     (Inst : HINSTANCE; Buf : System.Address; Size : DWORD) return DWORD
-     with Import, Convention => Stdcall, External_Name => "GetModuleFileNameA";
+   --  High-DPI query, font scaling & window positioning imports
+   function GetDC (Wnd : HWND) return HDC
+     with Import, Convention => Stdcall, External_Name => "GetDC";
 
-   function FindResourceA
-     (Inst : HINSTANCE; Name : Unsigned_64; Res_Type : Unsigned_64) return HRSRC
-     with Import, Convention => Stdcall, External_Name => "FindResourceA";
+   function ReleaseDC (Wnd : HWND; DC : HDC) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "ReleaseDC";
+
+   function GetDeviceCaps (DC : HDC; Index : Interfaces.C.int) return Interfaces.C.int
+     with Import, Convention => Stdcall, External_Name => "GetDeviceCaps";
+
+   function SetWindowPos
+     (Wnd        : HWND;
+      Insert_Aft : HWND;
+      X, Y, W, H : Interfaces.C.int;
+      Flags      : UINT) return BOOL
+     with Import, Convention => Stdcall, External_Name => "SetWindowPos";
+
+   function CreateFontW
+     (Height          : Interfaces.C.int;
+      Width           : Interfaces.C.int;
+      Escapement      : Interfaces.C.int;
+      Orientation     : Interfaces.C.int;
+      Weight          : Interfaces.C.int;
+      Italic          : DWORD;
+      Underline       : DWORD;
+      Strike_Out      : DWORD;
+      Char_Set        : DWORD;
+      Out_Precision   : DWORD;
+      Clip_Precision  : DWORD;
+      Quality         : DWORD;
+      Pitch_And_Fam   : DWORD;
+      Face_Name       : System.Address) return HFONT
+     with Import, Convention => Stdcall, External_Name => "CreateFontW";
+
+   --  Kernel32 resource, executable path, and global memory imports
+   function GetModuleFileNameW
+     (Inst : HINSTANCE; Buf : System.Address; Size : DWORD) return DWORD
+     with Import, Convention => Stdcall, External_Name => "GetModuleFileNameW";
+
+   function FindResourceW
+     (Inst : HINSTANCE; Name : Interfaces.Unsigned_64; Res_Type : Interfaces.Unsigned_64) return HRSRC
+     with Import, Convention => Stdcall, External_Name => "FindResourceW";
 
    function LoadResource (Inst : HINSTANCE; Res : HRSRC) return HGLOBAL
      with Import, Convention => Stdcall, External_Name => "LoadResource";
@@ -495,7 +577,7 @@ package Win32_Bindings is
    function SizeofResource (Inst : HINSTANCE; Res : HRSRC) return DWORD
      with Import, Convention => Stdcall, External_Name => "SizeofResource";
 
-   function GlobalAlloc (Flags : UINT; Bytes : size_t) return HGLOBAL
+   function GlobalAlloc (Flags : UINT; Bytes : Interfaces.C.size_t) return HGLOBAL
      with Import, Convention => Stdcall, External_Name => "GlobalAlloc";
 
    function GlobalLock (Mem : HGLOBAL) return System.Address
@@ -516,12 +598,12 @@ package Win32_Bindings is
 
    --  GDI+ Flat API imports (built-in Windows gdiplus.dll)
    function GdiplusStartup
-     (Token  : access Unsigned_64;
+     (Token  : access Interfaces.Unsigned_64;
       Input  : access GdiplusStartupInput;
       Output : System.Address) return GpStatus
      with Import, Convention => Stdcall, External_Name => "GdiplusStartup";
 
-   procedure GdiplusShutdown (Token : Unsigned_64)
+   procedure GdiplusShutdown (Token : Interfaces.Unsigned_64)
      with Import, Convention => Stdcall, External_Name => "GdiplusShutdown";
 
    function GdipLoadImageFromStream
@@ -569,8 +651,8 @@ package Win32_Bindings is
 
    function GdipBitmapGetPixel
      (Bitmap : GpImage;
-      X, Y   : int;
-      Color  : access Unsigned_32) return GpStatus
+      X, Y   : Interfaces.C.int;
+      Color  : access Interfaces.Unsigned_32) return GpStatus
      with Import, Convention => Stdcall, External_Name => "GdipBitmapGetPixel";
 
    function GdipCreateFromHDC
@@ -580,16 +662,43 @@ package Win32_Bindings is
 
    function GdipSetInterpolationMode
      (Graphics : GpGraphics;
-      Mode     : int) return GpStatus
+      Mode     : Interfaces.C.int) return GpStatus
      with Import, Convention => Stdcall, External_Name => "GdipSetInterpolationMode";
 
    function GdipDrawImageRectI
      (Graphics   : GpGraphics;
       Image      : GpImage;
-      X, Y, W, H : int) return GpStatus
+      X, Y, W, H : Interfaces.C.int) return GpStatus
      with Import, Convention => Stdcall, External_Name => "GdipDrawImageRectI";
 
    function GdipDeleteGraphics (Graphics : GpGraphics) return GpStatus
      with Import, Convention => Stdcall, External_Name => "GdipDeleteGraphics";
+
+   --  Win32 High-DPI & Event Synchronization Imports
+   CALLBACK_EVENT : constant DWORD := 16#0005_0000#;
+
+   function SetProcessDPIAware return BOOL
+     with Import, Convention => Stdcall, External_Name => "SetProcessDPIAware";
+
+   --  GetProcAddress is strictly ANSI on Windows (no GetProcAddressW exists).
+   function GetProcAddress
+     (Module : HINSTANCE;
+      Name   : Interfaces.C.Strings.chars_ptr) return System.Address
+     with Import, Convention => Stdcall, External_Name => "GetProcAddress";
+
+   function CreateEventW
+     (Sec_Attr     : System.Address;
+      Manual_Reset : BOOL;
+      Init_State   : BOOL;
+      Name         : System.Address) return HANDLE
+     with Import, Convention => Stdcall, External_Name => "CreateEventW";
+
+   function WaitForSingleObject
+     (Obj        : HANDLE;
+      Timeout_Ms : DWORD) return DWORD
+     with Import, Convention => Stdcall, External_Name => "WaitForSingleObject";
+
+   function CloseHandle (Obj : HANDLE) return BOOL
+     with Import, Convention => Stdcall, External_Name => "CloseHandle";
 
 end Win32_Bindings;

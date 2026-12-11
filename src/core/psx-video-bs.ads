@@ -20,9 +20,13 @@ is
       Start_Offset : Natural;
       Header       : out BS_Header;
       Status       : out Status_Code)
-     with Global => null,
-          Pre    => Data'First = 0
-                    and then Start_Offset <= Data'Length;
+     with Global  => null,
+          Depends => (Header => (Data, Start_Offset),
+                      Status => (Data, Start_Offset)),
+          Pre     => Data'First = 0
+                     and then Start_Offset <= Data'Length,
+          Post    => (if Status = Ok then
+                        Data'Length - Start_Offset >= BS_Header_Size);
 
    --  Decode a complete BS v1/v2/v3 bitstream frame (including 8-byte header
    --  at Start_Offset) into a tightly packed RGB24 frame buffer.
@@ -38,11 +42,18 @@ is
       Chroma_Mode  : Chroma_Upsample_Mode;
       RGB_Out      : out Byte_Array;
       Status       : out Status_Code)
-     with Global => null,
-          Pre    => Data'First = 0
-                    and then RGB_Out'First = 0
-                    and then Start_Offset <= Data'Length
-                    and then Byte_Len <= Data'Length - Start_Offset;
+     with Global  => null,
+          Depends => (RGB_Out => (Data, Start_Offset, Byte_Len, Width, Height,
+                                  Q_Matrix, Chroma_Mode, RGB_Out),
+                      Status  => (Data, Start_Offset, Byte_Len, Width, Height,
+                                  RGB_Out)),
+          Pre     => Data'First = 0
+                     and then RGB_Out'First = 0
+                     and then Start_Offset <= Data'Length
+                     and then Byte_Len <= Data'Length - Start_Offset,
+          Post    => (if Status = Ok then
+                        Byte_Len >= BS_Header_Size
+                        and then RGB_Out'Length >= Width * Height * 3);
 
    --  Decode a BS bitstream where the 8-byte header has already been parsed
    --  externally (used by game-specific variants such as FF7/FF8/FF9/Lain).
@@ -57,10 +68,18 @@ is
       Chroma_Mode    : Chroma_Upsample_Mode;
       RGB_Out        : out Byte_Array;
       Status         : out Status_Code)
-     with Global => null,
-          Pre    => Bitstream_Data'First = 0
-                    and then RGB_Out'First = 0
-                    and then Start_Offset <= Bitstream_Data'Length
-                    and then Byte_Len <= Bitstream_Data'Length - Start_Offset;
+     with Global  => null,
+          Depends => (RGB_Out => (Bitstream_Data, Start_Offset, Byte_Len,
+                                  Header, Width, Height, Q_Matrix,
+                                  Chroma_Mode, RGB_Out),
+                      Status  => (Bitstream_Data, Start_Offset, Byte_Len,
+                                  Header, Width, Height, RGB_Out)),
+          Pre     => Bitstream_Data'First = 0
+                     and then RGB_Out'First = 0
+                     and then Start_Offset <= Bitstream_Data'Length
+                     and then Byte_Len <= Bitstream_Data'Length - Start_Offset,
+          Post    => (if Status = Ok then
+                        Byte_Len > 0
+                        and then RGB_Out'Length >= Width * Height * 3);
 
 end PSX.Video.BS;

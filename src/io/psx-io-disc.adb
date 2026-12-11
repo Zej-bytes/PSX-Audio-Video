@@ -5,7 +5,7 @@ with Ada.Characters.Handling;
 package body PSX.IO.Disc is
 
    package SIO renames Ada.Streams.Stream_IO;
-   use Ada.Streams;
+   use type Ada.Streams.Stream_Element_Offset;
 
    function Ends_With_CUE (Path : String) return Boolean is
       Up : constant String := Ada.Characters.Handling.To_Upper (Path);
@@ -22,8 +22,8 @@ package body PSX.IO.Disc is
       Force_Fmt   : Boolean := False;
       Forced_Fmt  : PSX.CD.Sector_Format := PSX.CD.Fmt_ISO_2048;
       Probe_Len   : constant Natural := PSX.CD.Sector_Size_MDF_2448 * 2;
-      Probe_SEA   : Stream_Element_Array (1 .. Stream_Element_Offset (Probe_Len));
-      Last_Read   : Stream_Element_Offset;
+      Probe_SEA   : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Probe_Len));
+      Last_Read   : Ada.Streams.Stream_Element_Offset;
       Probe_Bytes : Byte_Array (0 .. Probe_Len - 1) := (others => 0);
       File_Size   : U64;
    begin
@@ -59,7 +59,7 @@ package body PSX.IO.Disc is
             Got : constant Natural := Natural (Last_Read);
          begin
             for I in 0 .. Got - 1 loop
-               Probe_Bytes (I) := U8 (Probe_SEA (Stream_Element_Offset (I + 1)));
+               Probe_Bytes (I) := U8 (Probe_SEA (Ada.Streams.Stream_Element_Offset (I + 1)));
             end loop;
 
             --  Transparent ECM v1.0 ("ECM\0") support!
@@ -104,7 +104,11 @@ package body PSX.IO.Disc is
             Sec_Sz : constant U64 := U64 (PSX.CD.Bytes_Per_Sector (D.Fmt));
             Cnt    : constant U64 := File_Size / Sec_Sz;
          begin
-            if Cnt > U64 (Sector_Count'Last) then
+            if Cnt = 0 then
+               Close (D);
+               Status := Truncated_Input;
+               return;
+            elsif Cnt > U64 (Sector_Count'Last) then
                D.Sec_Count := Sector_Count'Last;
             else
                D.Sec_Count := Sector_Count (Cnt);
@@ -125,12 +129,10 @@ package body PSX.IO.Disc is
          PSX.IO.ECM.Close (D.ECM);
          D.Use_ECM := False;
       end if;
-      if D.Opened then
-         if SIO.Is_Open (D.File) then
-            SIO.Close (D.File);
-         end if;
-         D.Opened := False;
+      if SIO.Is_Open (D.File) then
+         SIO.Close (D.File);
       end if;
+      D.Opened            := False;
       D.Sec_Count         := 0;
       D.File_Bytes        := 0;
       D.Sheet.Track_Count := 0;
@@ -177,8 +179,8 @@ package body PSX.IO.Disc is
       end if;
 
       declare
-         SEA  : Stream_Element_Array (1 .. Stream_Element_Offset (Sec_Sz));
-         Last : Stream_Element_Offset;
+         SEA  : Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Sec_Sz));
+         Last : Ada.Streams.Stream_Element_Offset;
       begin
          Pos := U64 (Index) * U64 (Sec_Sz) + 1;
          SIO.Set_Index (D.File, SIO.Positive_Count (Pos));
@@ -188,7 +190,7 @@ package body PSX.IO.Disc is
             return;
          end if;
          for I in 0 .. Sec_Sz - 1 loop
-            Buffer (I) := U8 (SEA (Stream_Element_Offset (I + 1)));
+            Buffer (I) := U8 (SEA (Ada.Streams.Stream_Element_Offset (I + 1)));
          end loop;
          Status := Ok;
       end;
@@ -224,7 +226,7 @@ package body PSX.IO.Disc is
 
       Avail   := D.Sec_Count - Start_Index;
       To_Read := Natural'Min (Count, Avail);
-      if Out_Buf'Length < To_Read * Sec_Sz then
+      if Out_Buf'Length / Sec_Sz < To_Read then
          To_Read := Out_Buf'Length / Sec_Sz;
       end if;
       if To_Read = 0 then
@@ -244,11 +246,11 @@ package body PSX.IO.Disc is
          return;
       end if;
 
-      --  Chunked 64 KB read avoids stack overflow on large bulk reads
+      --  Chunked 4 KB read keeps worker task stack frames compact
       declare
-         Chunk_Max : constant := 65536;
-         SEA       : Stream_Element_Array (1 .. Chunk_Max);
-         Last      : Stream_Element_Offset;
+         Chunk_Max : constant := 4096;
+         SEA       : Ada.Streams.Stream_Element_Array (1 .. Chunk_Max);
+         Last      : Ada.Streams.Stream_Element_Offset;
          Got_Total : Natural := 0;
       begin
          Pos := U64 (Start_Index) * U64 (Sec_Sz) + 1;
@@ -257,11 +259,11 @@ package body PSX.IO.Disc is
             declare
                Want : constant Natural := Natural'Min (Chunk_Max, Byte_Count - Got_Total);
             begin
-               SIO.Read (D.File, SEA (1 .. Stream_Element_Offset (Want)), Last);
+               SIO.Read (D.File, SEA (1 .. Ada.Streams.Stream_Element_Offset (Want)), Last);
                exit when Last = 0;
                for I in 0 .. Natural (Last) - 1 loop
                   Out_Buf (Out_Buf'First + Got_Total + I) :=
-                    U8 (SEA (Stream_Element_Offset (I + 1)));
+                    U8 (SEA (Ada.Streams.Stream_Element_Offset (I + 1)));
                end loop;
                Got_Total := Got_Total + Natural (Last);
                exit when Natural (Last) < Want;

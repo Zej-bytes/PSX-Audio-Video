@@ -14,6 +14,7 @@ obj/
 *.stdout
 b__*
 gnatprove/
+.spark_prove_state.json
 
 # Local test discs, extracted dumps & user root asset copy
 1796189812405.gif

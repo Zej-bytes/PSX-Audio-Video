@@ -1,9 +1,22 @@
 with Ada.Directories;
-with Ada.Streams; use Ada.Streams;
+with Ada.Streams;
+with Ada.Unchecked_Deallocation;
 
 package body PSX.IO.ECM is
 
    package SIO renames Ada.Streams.Stream_IO;
+   use type Ada.Streams.Stream_Element_Offset;
+
+   type Stream_Buf_Access is access Ada.Streams.Stream_Element_Array;
+   procedure Dealloc_Stream_Buf is new Ada.Unchecked_Deallocation
+     (Ada.Streams.Stream_Element_Array, Stream_Buf_Access);
+
+   procedure Free_Buf (Ptr : in out Stream_Buf_Access) is
+   begin
+      if Ptr /= null then
+         Dealloc_Stream_Buf (Ptr);
+      end if;
+   end Free_Buf;
 
    Sync_Bytes : constant Byte_Array (0 .. 11) :=
      (16#00#, 16#FF#, 16#FF#, 16#FF#, 16#FF#, 16#FF#,
@@ -45,16 +58,16 @@ package body PSX.IO.ECM is
       Status : out Status_Code)
    is
       File_Size : U64;
-      --  Buffered sequential scanner so indexing a 650 MB ECM file takes < 0.3s
+      --  Heap-allocated 1 MB sequential scanner buffer (avoids 1 MB stack frame on worker tasks)
       Buf_Size  : constant Natural := 1024 * 1024;
-      Buf       : Stream_Element_Array (1 .. Stream_Element_Offset (Buf_Size));
+      Buf       : Stream_Buf_Access := null;
       Buf_Start : U64 := 0;
       Buf_Len   : Natural := 0;
       Cur_In    : U64 := 0;
       Cur_Out   : U64 := 0;
 
       procedure Ensure_Available (Need : Natural; Ok_Read : out Boolean) is
-         Last : Stream_Element_Offset;
+         Last : Ada.Streams.Stream_Element_Offset;
       begin
          if Cur_In >= Buf_Start
            and then Cur_In - Buf_Start + U64 (Need) <= U64 (Buf_Len)
@@ -67,7 +80,7 @@ package body PSX.IO.ECM is
             return;
          end if;
          SIO.Set_Index (R.File, SIO.Positive_Count (Cur_In + 1));
-         SIO.Read (R.File, Buf, Last);
+         SIO.Read (R.File, Buf.all, Last);
          Buf_Start := Cur_In;
          Buf_Len   := Natural (Last);
          Ok_Read   := Buf_Len >= Need;
@@ -75,14 +88,14 @@ package body PSX.IO.ECM is
 
       function Next_Byte (Valid : out Boolean) return U8 is
          Ok_R : Boolean;
-         Idx  : Stream_Element_Offset;
+         Idx  : Ada.Streams.Stream_Element_Offset;
       begin
          Ensure_Available (1, Ok_R);
          if not Ok_R then
             Valid := False;
             return 0;
          end if;
-         Idx    := Stream_Element_Offset (Cur_In - Buf_Start + 1);
+         Idx    := Ada.Streams.Stream_Element_Offset (Cur_In - Buf_Start + 1);
          Cur_In := Cur_In + 1;
          Valid  := True;
          return U8 (Buf (Idx));
@@ -104,17 +117,18 @@ package body PSX.IO.ECM is
          return;
       end if;
 
+      Buf := new Ada.Streams.Stream_Element_Array (1 .. Ada.Streams.Stream_Element_Offset (Buf_Size));
       SIO.Open (R.File, SIO.In_File, Path, Form => "shared=yes");
       R.Opened := True;
       R.Runs.Clear;
       R.Runs.Reserve_Capacity (65536);
 
       H0 := Next_Byte (Ok_B);
-      if not Ok_B then Close (R); Status := Invalid_Header; return; end if;
+      if not Ok_B then Free_Buf (Buf); Close (R); Status := Invalid_Header; return; end if;
       H1 := Next_Byte (Ok_B);
-      if not Ok_B then Close (R); Status := Invalid_Header; return; end if;
+      if not Ok_B then Free_Buf (Buf); Close (R); Status := Invalid_Header; return; end if;
       H2 := Next_Byte (Ok_B);
-      if not Ok_B then Close (R); Status := Invalid_Header; return; end if;
+      if not Ok_B then Free_Buf (Buf); Close (R); Status := Invalid_Header; return; end if;
       H3 := Next_Byte (Ok_B);
       if not Ok_B
         or else H0 /= Character'Pos ('E')
@@ -122,66 +136,103 @@ package body PSX.IO.ECM is
         or else H2 /= Character'Pos ('M')
         or else H3 /= 0
       then
+         Free_Buf (Buf);
          Close (R);
          Status := Invalid_Header;
          return;
       end if;
 
-      loop
-         declare
-            C     : U8;
-            Kind  : U8;
-            Num   : U32;
-            Bits  : Natural := 5;
-            Count : U64;
-            Pay_In : U64;
-            Pay_Out : U64;
-         begin
-            C := Next_Byte (Ok_B);
-            exit when not Ok_B;
-
-            Kind := C and 16#03#;
-            Num  := U32 (Shift_Right (C, 2) and 16#1F#);
-            while (C and 16#80#) /= 0 loop
+      declare
+         Max_ECM_Runs : constant := 2_000_000;
+         Saw_End      : Boolean := False;
+      begin
+         loop
+            declare
+               C       : U8;
+               Kind    : U8;
+               Num     : U32;
+               Bits    : Natural := 5;
+               Cont_N  : Natural := 0;
+               Count   : U64;
+               Pay_In  : U64;
+               Pay_Out : U64;
+            begin
                C := Next_Byte (Ok_B);
                exit when not Ok_B;
-               if Bits < 32 then
-                  Num := Num or Shift_Left (U32 (C and 16#7F#), Bits);
+
+               Kind := C and 16#03#;
+               Num  := U32 (Shift_Right (C, 2) and 16#1F#);
+               while (C and 16#80#) /= 0 loop
+                  Cont_N := Cont_N + 1;
+                  if Cont_N > 5 then
+                     Free_Buf (Buf);
+                     Close (R);
+                     Status := Invalid_Format;
+                     return;
+                  end if;
+                  C := Next_Byte (Ok_B);
+                  exit when not Ok_B;
+                  if Bits < 32 then
+                     if Bits = 26 and then (C and 16#40#) /= 0 then
+                        Free_Buf (Buf);
+                        Close (R);
+                        Status := Invalid_Format;
+                        return;
+                     end if;
+                     Num := Num or Shift_Left (U32 (C and 16#7F#), Bits);
+                  end if;
+                  Bits := Bits + 7;
+               end loop;
+               exit when not Ok_B;
+
+               --  0xFFFFFFFF marks end-of-ECM (followed by 4-byte EDC)
+               if Num = 16#FFFF_FFFF# then
+                  Saw_End := True;
+                  exit;
                end if;
-               Bits := Bits + 7;
-            end loop;
-            exit when not Ok_B;
 
-            --  0xFFFFFFFF marks end-of-ECM (followed by 4-byte EDC)
-            exit when Num = 16#FFFF_FFFF#;
+               if Natural (R.Runs.Length) >= Max_ECM_Runs then
+                  Free_Buf (Buf);
+                  Close (R);
+                  Status := Out_Of_Range;
+                  return;
+               end if;
 
-            Count   := U64 (Num) + 1;
-            Pay_In  := Count * In_Unit_Size (Kind);
-            Pay_Out := Count * Out_Unit_Size (Kind);
+               Count   := U64 (Num) + 1;
+               Pay_In  := Count * In_Unit_Size (Kind);
+               Pay_Out := Count * Out_Unit_Size (Kind);
 
-            exit when Cur_In + Pay_In > File_Size;
+               if Pay_In > File_Size - Cur_In or else Pay_Out > U64'Last - Cur_Out then
+                  Free_Buf (Buf);
+                  Close (R);
+                  Status := Truncated_Input;
+                  return;
+               end if;
 
-            R.Runs.Append
-              ((Out_Start => Cur_Out,
-                Out_Len   => Pay_Out,
-                In_Offset => Cur_In,
-                Kind      => Kind));
+               R.Runs.Append
+                 ((Out_Start => Cur_Out,
+                   Out_Len   => Pay_Out,
+                   In_Offset => Cur_In,
+                   Kind      => Kind));
 
-            Cur_In  := Cur_In + Pay_In;
-            Cur_Out := Cur_Out + Pay_Out;
-         end;
-      end loop;
+               Cur_In  := Cur_In + Pay_In;
+               Cur_Out := Cur_Out + Pay_Out;
+            end;
+         end loop;
 
-      R.Total_Out := Cur_Out;
-      if R.Total_Out = 0 then
-         Close (R);
-         Status := Invalid_Format;
-         return;
-      end if;
+         Free_Buf (Buf);
+         R.Total_Out := Cur_Out;
+         if not Saw_End or else R.Total_Out = 0 then
+            Close (R);
+            Status := (if not Saw_End then Truncated_Input else Invalid_Format);
+            return;
+         end if;
+      end;
 
       Status := Ok;
    exception
       when others =>
+         Free_Buf (Buf);
          Close (R);
          Status := IO_Error;
    end Open;
@@ -227,9 +278,10 @@ package body PSX.IO.ECM is
       Dest   : out Byte_Array;
       Len    : Natural)
    is
-      Chunk : Stream_Element_Array (1 .. 65536);
-      Pos   : Natural := 0;
-      Last  : Stream_Element_Offset;
+      Chunk_Max : constant := 4096;
+      Chunk     : Ada.Streams.Stream_Element_Array (1 .. Chunk_Max);
+      Pos       : Natural := 0;
+      Last      : Ada.Streams.Stream_Element_Offset;
    begin
       Dest := (others => 0);
       if Len = 0 then
@@ -238,12 +290,12 @@ package body PSX.IO.ECM is
       SIO.Set_Index (F, SIO.Positive_Count (Offset + 1));
       while Pos < Len loop
          declare
-            Want : constant Natural := Natural'Min (Len - Pos, 65536);
+            Want : constant Natural := Natural'Min (Len - Pos, Chunk_Max);
          begin
-            SIO.Read (F, Chunk (1 .. Stream_Element_Offset (Want)), Last);
+            SIO.Read (F, Chunk (1 .. Ada.Streams.Stream_Element_Offset (Want)), Last);
             exit when Last = 0;
             for I in 0 .. Natural (Last) - 1 loop
-               Dest (Dest'First + Pos + I) := U8 (Chunk (Stream_Element_Offset (I + 1)));
+               Dest (Dest'First + Pos + I) := U8 (Chunk (Ada.Streams.Stream_Element_Offset (I + 1)));
             end loop;
             Pos := Pos + Natural (Last);
             exit when Natural (Last) < Want;

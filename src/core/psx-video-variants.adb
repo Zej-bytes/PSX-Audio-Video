@@ -154,6 +154,7 @@ is
                   else
                      Pay_Len := (Max_Avail / 16) * 16;
                   end if;
+                  pragma Assert (Pay_Len <= Max_Avail);
                end;
             end if;
 
@@ -268,6 +269,7 @@ is
                      else
                         Pay_Len := (Max_Avail / 16) * 16;
                      end if;
+                     pragma Assert (Pay_Len <= Max_Avail);
                      if Pay_Len > 0 and then Pay_Len <= 1680 then
                         Rate := 44100;
                      end if;
@@ -309,6 +311,7 @@ is
                else
                   Pay_Len := (Max_Avail / 16) * 16;
                end if;
+               pragma Assert (Pay_Len <= Max_Avail);
                Info :=
                  (Kind              => Sec_Embedded_Audio,
                   Variant           => Variant_Chrono_Cross,

@@ -1,6 +1,8 @@
 with AUnit.Assertions; use AUnit.Assertions;
 with AUnit.Test_Caller;
 with Ada.Directories;
+with Ada.Strings.Unbounded;
+with Ada.Text_IO;
 with Ada.Numerics;
 with Ada.Numerics.Long_Elementary_Functions;
 with Ada.Streams.Stream_IO;
@@ -9,15 +11,21 @@ with PSX; use PSX;
 with PSX.Endian;
 with PSX.Audio;
 with PSX.Audio.Enhance;
+with PSX.CD.ISO9660;
 with PSX.Image;
 with PSX.Video;
 with PSX.Video.BS;
+with PSX.Video.Color_LUT;
 with PSX.Video.STR;
 with PSX.Video.Enhance;
 with PSX.Output.AVI;
 with PSX.Index;
+with PSX.IO.CUE;
+with PSX.IO.Disc;
+with PSX.IO.ECM;
 with PSX.IO.Files;
 with PSX.IO.Index_File;
+with PSX.Concurrency.Batch_Pool;
 with PSX.Concurrency.Video_Pipe;
 with PSX.App.Controller;
 
@@ -143,6 +151,38 @@ package body Test_Phase6 is
                  "Deblocking must preserve real high-contrast edges");
       end;
 
+      --  Verify dark->bright vs bright->dark 2-level deblock symmetry (symmetric signed rounding)
+      declare
+         Img_Up : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+         Img_Dn : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+      begin
+         for Y in 0 .. 15 loop
+            for X in 0 .. 15 loop
+               declare
+                  Idx  : constant Natural := (Y * 16 + X) * 3;
+                  V_Up : constant U8 := (if X < 8 then 98 else 100);
+                  V_Dn : constant U8 := (if X < 8 then 100 else 98);
+               begin
+                  Img_Up (Idx .. Idx + 2) := (others => V_Up);
+                  Img_Dn (Idx .. Idx + 2) := (others => V_Dn);
+               end;
+            end loop;
+         end loop;
+         PSX.Video.Enhance.Deblock_RGB24 (16, 16, Img_Up);
+         PSX.Video.Enhance.Deblock_RGB24 (16, 16, Img_Dn);
+         declare
+            Row_8  : constant Natural := 4 * 16 * 3;
+            Up_P0  : constant Integer := Integer (Img_Up (Row_8 + 7 * 3));
+            Up_Q0  : constant Integer := Integer (Img_Up (Row_8 + 8 * 3));
+            Dn_P0  : constant Integer := Integer (Img_Dn (Row_8 + 7 * 3));
+            Dn_Q0  : constant Integer := Integer (Img_Dn (Row_8 + 8 * 3));
+         begin
+            Assert (Up_P0 = 99 and then Up_Q0 = 99
+                    and then Dn_P0 = 99 and then Dn_Q0 = 99,
+                    "Deblock 2-level step must be symmetric for dark->bright and bright->dark");
+         end;
+      end;
+
       --  Now test 3x3 Deringing: place a 12-level mosquito noise bump at (14, 14)
       --  next to a sharp 100->220 edge at x=16.
       for Y in 0 .. H - 1 loop
@@ -246,7 +286,7 @@ package body Test_Phase6 is
             declare
                Out_W : constant PSX.Image.Image_Dim := PSX.Video.Enhance.Output_Width (Src_W, Sc);
                Out_H : constant PSX.Image.Image_Dim := PSX.Video.Enhance.Output_Height (Src_H, Sc);
-               Tmp   : Byte_Array (0 .. Out_W * Src_H * 3 - 1) := (others => 0);
+               Tmp   : Byte_Array (0 .. Out_W * Src_H * 6 - 1) := (others => 0);
                Dst   : Byte_Array (0 .. Out_W * Out_H * 3 - 1) := (others => 0);
             begin
                PSX.Video.Enhance.Upscale_RGB24 (Src_W, Src_H, Sc, K, Src, Tmp, Dst);
@@ -275,7 +315,7 @@ package body Test_Phase6 is
       end loop;
 
       declare
-         Tmp : Byte_Array (0 .. 32 * 16 * 3 - 1) := (others => 0);
+         Tmp : Byte_Array (0 .. 32 * 16 * 6 - 1) := (others => 0);
          Dst : Byte_Array (0 .. 32 * 32 * 3 - 1) := (others => 0);
       begin
          PSX.Video.Enhance.Upscale_RGB24
@@ -286,27 +326,42 @@ package body Test_Phase6 is
       end;
    end Test_Video_Upscale_Lanczos_And_Catmull;
 
-   --  Shared state for parallel Video_Pipe determinism test
+   --  Local Context'Class state for parallel Video_Pipe determinism test (zero globals)
    Pipe_Num_Frames : constant := 6;
-   Pipe_Issued     : Natural := 0;
-   Pipe_Result_1W  : Byte_Array (0 .. Pipe_Num_Frames * 64 * 64 * 3 - 1) := (others => 0);
-   Pipe_Result_4W  : Byte_Array (0 .. Pipe_Num_Frames * 64 * 64 * 3 - 1) := (others => 0);
-   Pipe_Use_4W     : Boolean := False;
 
-   procedure Enhanced_Pipe_Producer
-     (Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
-      Has_More : out Boolean)
+   type Enhanced_Pipe_Context is limited new PSX.Concurrency.Video_Pipe.Frame_Pipeline_Context with record
+      Issued : Natural := 0;
+      Result : Byte_Array (0 .. Pipe_Num_Frames * 64 * 64 * 3 - 1) := (others => 0);
+   end record;
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Enhanced_Pipe_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code);
+
+   overriding procedure Consume_Frame
+     (Ctx    : in out Enhanced_Pipe_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+      Status : out Status_Code);
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Enhanced_Pipe_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code)
    is
       BS_Tmp : Byte_Array (0 .. 2047);
       BS_Len : Natural;
       Y_DC   : I32;
    begin
-      Job := (others => <>);
-      if Pipe_Issued >= Pipe_Num_Frames then
+      Job    := (others => <>);
+      Status := Ok;
+      if Ctx.Issued >= Pipe_Num_Frames then
          Has_More := False;
          return;
       end if;
-      Y_DC := I32 (Pipe_Issued * 12 - 30);
+      Y_DC := I32 (Ctx.Issued * 12 - 30);
       Make_Solid_BS_V2 (2, 2, Y_DC, 5, -5, BS_Tmp, BS_Len);
 
       Job.Header      := (MDEC_Codes => 16, Q_Scale => 1, Version => 2);
@@ -314,23 +369,25 @@ package body Test_Phase6 is
       Job.Height      := 32;
       Job.Chroma_Mode := PSX.Video.Chroma_Bilinear;
       Job.Enhance     :=
-        (Deblock     => True,
-         Dering      => True,
-         Sharpen     => True,
-         Sharpen_Amt => 60,
-         Scale       => PSX.Video.Enhance.Scale_2x,
-         Scaler      => PSX.Video.Enhance.Kernel_Lanczos3);
+        (Deblock      => True,
+         Dering       => True,
+         Sharpen      => True,
+         Sharpen_Amt  => 60,
+         Scale        => PSX.Video.Enhance.Scale_2x,
+         Scaler       => PSX.Video.Enhance.Kernel_Lanczos3,
+         Linear_Light => False);
       Job.Payload     := new Byte_Array (0 .. BS_Len - 1);
       Job.Payload_Len := BS_Len;
       for I in 0 .. BS_Len - 1 loop
          Job.Payload (I) := BS_Tmp (I);
       end loop;
-      Pipe_Issued := Pipe_Issued + 1;
-      Has_More    := True;
-   end Enhanced_Pipe_Producer;
+      Ctx.Issued := Ctx.Issued + 1;
+      Has_More   := True;
+   end Produce_Frame;
 
-   procedure Enhanced_Pipe_Consumer
-     (Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+   overriding procedure Consume_Frame
+     (Ctx    : in out Enhanced_Pipe_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
       Status : out Status_Code)
    is
       Frame_Bytes : constant Natural := 64 * 64 * 3;
@@ -341,44 +398,35 @@ package body Test_Phase6 is
          return;
       end if;
       for I in 0 .. Frame_Bytes - 1 loop
-         if Pipe_Use_4W then
-            Pipe_Result_4W (Base + I) := Frame.RGB (I);
-         else
-            Pipe_Result_1W (Base + I) := Frame.RGB (I);
-         end if;
+         Ctx.Result (Base + I) := Frame.RGB (I);
       end loop;
       Status := Ok;
-   end Enhanced_Pipe_Consumer;
+   end Consume_Frame;
 
    procedure Test_Video_Pipe_Enhanced_Determinism_And_AVI (T : in out Fixture) is
       pragma Unreferenced (T);
+      Ctx1, Ctx4   : Enhanced_Pipe_Context;
       Done1, Done4 : Natural;
       St1, St4     : Status_Code;
    begin
-      Pipe_Issued := 0;
-      Pipe_Use_4W := False;
       PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
-        (Produce      => Enhanced_Pipe_Producer'Access,
-         Consume      => Enhanced_Pipe_Consumer'Access,
+        (Ctx          => Ctx1,
          Worker_Count => 1,
          Frames_Done  => Done1,
          Status       => St1);
       Assert (St1 = Ok and then Done1 = Pipe_Num_Frames,
               "1-worker enhanced Video_Pipe must succeed");
 
-      Pipe_Issued := 0;
-      Pipe_Use_4W := True;
       PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
-        (Produce      => Enhanced_Pipe_Producer'Access,
-         Consume      => Enhanced_Pipe_Consumer'Access,
+        (Ctx          => Ctx4,
          Worker_Count => 4,
          Frames_Done  => Done4,
          Status       => St4);
       Assert (St4 = Ok and then Done4 = Pipe_Num_Frames,
               "4-worker enhanced Video_Pipe must succeed");
 
-      for I in Pipe_Result_1W'Range loop
-         Assert (Pipe_Result_1W (I) = Pipe_Result_4W (I),
+      for I in Ctx1.Result'Range loop
+         Assert (Ctx1.Result (I) = Ctx4.Result (I),
                  "Enhanced Video_Pipe must be bit-exact deterministic (1 vs 4 workers)");
       end loop;
 
@@ -406,6 +454,29 @@ package body Test_Phase6 is
          Assert (PSX.Endian.Read_U32_LE (Hdr, 212 + 88) = 48000,
                  "AVI audio strf sample rate must record 48000 Hz");
       end;
+
+      --  Verify AVI dwMaxBytesPerSec divides by FPS_Den for fractional NTSC rates (30000/1001)
+      declare
+         P_NTSC : constant PSX.Output.AVI.AVI_Params :=
+           (Width       => 320,
+            Height      => 240,
+            FPS_Num     => 30000,
+            FPS_Den     => 1001,
+            Codec       => PSX.Output.AVI.Codec_RGB24,
+            Has_Audio   => False,
+            Sample_Rate => 37800,
+            Channels    => 2);
+         Hdr  : Byte_Array (0 .. PSX.Output.AVI.Max_AVI_Header_Size - 1);
+         Used : Natural;
+         St   : Status_Code;
+         BPS  : U32;
+      begin
+         PSX.Output.AVI.Write_Headers (P_NTSC, 30, 0, 100000, 480, Hdr, Used, St);
+         Assert (St = Ok, "NTSC 30000/1001 AVI header must succeed");
+         BPS := PSX.Endian.Read_U32_LE (Hdr, 36);
+         Assert (BPS = U32 ((U64 (320 * 240 * 3) * 30000) / 1001),
+                 "AVI dwMaxBytesPerSec must divide by FPS_Den instead of saturating");
+      end;
    end Test_Video_Pipe_Enhanced_Determinism_And_AVI;
 
    procedure Test_Audio_DC_Remove_And_Fade (T : in out Fixture) is
@@ -429,7 +500,7 @@ package body Test_Phase6 is
       end loop;
 
       PSX.Audio.Enhance.Init_Processor
-        (Proc, 37800, 2, (DC_Remove => True, Target_Rate => PSX.Audio.Enhance.Rate_Native));
+        (Proc, 37800, 2, (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_Native));
       PSX.Audio.Enhance.Process_Chunk (Proc, In_PCM, In_PCM'Length, Out_PCM, Got, St);
       Assert (St = Ok and then Got = In_PCM'Length, "DC blocker pass must succeed");
 
@@ -480,7 +551,8 @@ package body Test_Phase6 is
             In_PCM (F * 2)     := 12345;
             In_PCM (F * 2 + 1) := -9876;
          end loop;
-         PSX.Audio.Enhance.Init_Processor (Proc, Src_Rate, 2, (DC_Remove => False, Target_Rate => Target));
+         PSX.Audio.Enhance.Init_Processor
+           (Proc, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => Target));
          PSX.Audio.Enhance.Process_Chunk (Proc, In_PCM, In_PCM'Length, Out_PCM, Got, St);
          Assert (St = Ok and then Got > 0, "Resampler DC chunk must succeed");
          PSX.Audio.Enhance.Flush_Processor (Proc, Flsh_PCM, Fl, St);
@@ -525,7 +597,7 @@ package body Test_Phase6 is
 
       --  Single-shot
       PSX.Audio.Enhance.Init_Processor
-        (Proc1, Src_Rate, 2, (DC_Remove => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (Proc1, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
       declare
          Tmp_M : I16_Array (0 .. 5999);
          Tmp_F : I16_Array (0 .. 63);
@@ -546,7 +618,7 @@ package body Test_Phase6 is
 
       --  Streaming in irregular small chunks (37, 73, 111 frames...)
       PSX.Audio.Enhance.Init_Processor
-        (Proc2, Src_Rate, 2, (DC_Remove => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (Proc2, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
       declare
          Pos   : Natural := 0;
          Step  : Natural := 37;
@@ -755,7 +827,8 @@ package body Test_Phase6 is
               (Disc_Path, Vid_It, 0, PSX.Video.Chroma_Bilinear, W2, H2, RGB2, St,
                Enhance => (Deblock => True, Dering => True, Sharpen => True,
                            Sharpen_Amt => 50, Scale => PSX.Video.Enhance.Scale_2x,
-                           Scaler => PSX.Video.Enhance.Kernel_Lanczos3));
+                           Scaler => PSX.Video.Enhance.Kernel_Lanczos3,
+                           Linear_Light => False));
             Assert (St = Ok and then W2 = 640 and then H2 = 352 and then RGB2 /= null,
                     "Enhanced 2x video preview must return 640x352");
             PSX.IO.Files.Free_Bytes (RGB2);
@@ -776,7 +849,7 @@ package body Test_Phase6 is
 
             PSX.App.Controller.Preview_Audio_From_Disc
               (Disc_Path, Aud_It, R2, C2, P2, N2, St,
-               Enhance => (DC_Remove => True, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+               Enhance => (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
             Assert (St = Ok and then R2 = 48000 and then N2 > N1,
                     "Enhanced 48kHz XA preview must resample to 48000 Hz");
             PSX.App.Controller.Free_PCM (P2);
@@ -820,6 +893,674 @@ package body Test_Phase6 is
       end if;
    end Test_Controller_End_To_End_Enhancements;
 
+   --  Regression contexts & tests for fixed concurrency, CD-DA/TIM, STR, and .idx/.cue bugs
+   type Faulty_Batch_Context is limited new PSX.Concurrency.Batch_Pool.Batch_Job_Context with null record;
+
+   overriding procedure Execute
+     (Ctx       : in out Faulty_Batch_Context;
+      Job_Index : Natural;
+      Worker_ID : Positive;
+      Status    : out Status_Code)
+   is
+      pragma Unreferenced (Ctx, Worker_ID);
+   begin
+      if Job_Index = 1 then
+         raise Constraint_Error;
+      end if;
+      Status := Ok;
+   end Execute;
+
+   type Faulty_Video_Context is limited new PSX.Concurrency.Video_Pipe.Frame_Pipeline_Context with record
+      Issued : Natural := 0;
+   end record;
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Faulty_Video_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code);
+
+   overriding procedure Consume_Frame
+     (Ctx    : in out Faulty_Video_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+      Status : out Status_Code);
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Faulty_Video_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code)
+   is
+      BS_Tmp : Byte_Array (0 .. 1023);
+      BS_Len : Natural;
+   begin
+      Job    := (others => <>);
+      Status := Ok;
+      if Ctx.Issued >= 2 then
+         raise Program_Error;
+      end if;
+      Make_Solid_BS_V2 (2, 2, 10, 0, 0, BS_Tmp, BS_Len);
+      Job.Header      := (MDEC_Codes => U16 (BS_Len / 2), Q_Scale => 1, Version => 2);
+      Job.Width       := 32;
+      Job.Height      := 32;
+      Job.Payload     := new Byte_Array (0 .. BS_Len - 1);
+      Job.Payload_Len := BS_Len;
+      for I in 0 .. BS_Len - 1 loop
+         Job.Payload (I) := BS_Tmp (I);
+      end loop;
+      Ctx.Issued := Ctx.Issued + 1;
+      Has_More   := True;
+   end Produce_Frame;
+
+   overriding procedure Consume_Frame
+     (Ctx    : in out Faulty_Video_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+      Status : out Status_Code)
+   is
+      pragma Unreferenced (Ctx, Frame);
+   begin
+      Status := Ok;
+   end Consume_Frame;
+
+   procedure Test_Concurrency_Exception_Safety (T : in out Fixture) is
+      pragma Unreferenced (T);
+      B_Ctx    : Faulty_Batch_Context;
+      V_Ctx    : Faulty_Video_Context;
+      Ok_C     : Natural := 0;
+      Fail_C   : Natural := 0;
+      Done_Frm : Natural := 0;
+      St       : Status_Code := Ok;
+   begin
+      PSX.Concurrency.Batch_Pool.Run_Parallel_Batch
+        (Job_Count    => 6,
+         Worker_Count => 3,
+         Ctx          => B_Ctx,
+         Succeeded    => Ok_C,
+         Failed       => Fail_C,
+         Status       => St);
+      Assert (St /= Ok and then Fail_C = 1 and then Ok_C = 5,
+              "Batch_Pool must catch worker exception and finish all remaining jobs cleanly");
+
+      PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
+        (Ctx          => V_Ctx,
+         Worker_Count => 2,
+         Frames_Done  => Done_Frm,
+         Status       => St);
+      Assert (St /= Ok,
+              "Video_Pipe must abort workers/writer cleanly without deadlocking if Produce_Frame throws");
+   end Test_Concurrency_Exception_Safety;
+
+   procedure Test_CDDA_MultiTrack_And_TIM_Filter (T : in out Fixture) is
+      pragma Unreferenced (T);
+      Reg_Dir  : constant String := "obj/test_cdda_reg";
+      Bin_Path : constant String := Reg_Dir & "/disc.bin";
+      Cue_Path : constant String := Reg_Dir & "/disc.cue";
+      Out_Dir  : constant String := Reg_Dir & "/out";
+      F        : Ada.Text_IO.File_Type;
+      Buf      : PSX.IO.Files.Byte_Array_Access := new Byte_Array (0 .. 55 * 2352 - 1);
+      Cat      : PSX.IO.Index_File.Disc_Catalog;
+      St       : Status_Code;
+      T2_Count : Natural := 0;
+      T3_Count : Natural := 0;
+      TIM_Cnt  : Natural := 0;
+      T2_Item  : PSX.Index.Disc_Item;
+   begin
+      if Ada.Directories.Exists (Reg_Dir) then
+         Ada.Directories.Delete_Tree (Reg_Dir);
+      end if;
+      Ada.Directories.Create_Path (Reg_Dir);
+
+      Buf.all := (others => 0);
+      --  Track 1 (sectors 0..29): valid Mode 2 sync header + empty payload
+      for S in 0 .. 29 loop
+         declare
+            Base : constant Natural := S * 2352;
+         begin
+            Buf (Base + 0) := 16#00#;
+            for K in 1 .. 10 loop
+               Buf (Base + K) := 16#FF#;
+            end loop;
+            Buf (Base + 11) := 16#00#;
+            Buf (Base + 15) := 2;
+         end;
+      end loop;
+
+      --  Track 2 (sectors 30..39 = 10 sectors = 23520 B): raw PCM bytes resembling a TIM header!
+      declare
+         Base : constant Natural := 30 * 2352;
+      begin
+         PSX.Endian.Write_U32_LE (Buf.all, Base + 0, 16#0000_0010#); -- TIM magic inside PCM!
+         PSX.Endian.Write_U32_LE (Buf.all, Base + 4, 16#0000_0002#); -- 15bpp direct, no CLUT
+         PSX.Endian.Write_U32_LE (Buf.all, Base + 8, 12 + 64 * 2);   -- Valid Img_Bnum
+         PSX.Endian.Write_U16_LE (Buf.all, Base + 12, 0);
+         PSX.Endian.Write_U16_LE (Buf.all, Base + 14, 0);
+         PSX.Endian.Write_U16_LE (Buf.all, Base + 16, 8);
+         PSX.Endian.Write_U16_LE (Buf.all, Base + 18, 8);
+      end;
+
+      --  Track 3 (sectors 40..54 = 15 sectors = 35280 B)
+      PSX.IO.Files.Write_Entire_File (Bin_Path, Buf.all, St);
+      PSX.IO.Files.Free_Bytes (Buf);
+      Assert (St = Ok, "Failed to write synthetic multi-track BIN");
+
+      Ada.Text_IO.Create (F, Ada.Text_IO.Out_File, Cue_Path);
+      Ada.Text_IO.Put_Line (F, "FILE ""disc.bin"" BINARY");
+      Ada.Text_IO.Put_Line (F, "  TRACK 01 MODE2/2352");
+      Ada.Text_IO.Put_Line (F, "    INDEX 01 00:00:00");
+      Ada.Text_IO.Put_Line (F, "  TRACK 02 AUDIO");
+      Ada.Text_IO.Put_Line (F, "    INDEX 01 00:00:30");
+      Ada.Text_IO.Put_Line (F, "  TRACK 03 AUDIO");
+      Ada.Text_IO.Put_Line (F, "    INDEX 01 00:00:40");
+      Ada.Text_IO.Close (F);
+
+      PSX.App.Controller.Scan_Disc (Cue_Path, Cat, null, null, St);
+      Assert (St = Ok, "Scan_Disc on single-bin multi-track CUE failed");
+
+      for It of Cat.Items loop
+         if It.Kind = PSX.Index.Kind_Image_TIM then
+            TIM_Cnt := TIM_Cnt + 1;
+         elsif It.Kind = PSX.Index.Kind_Audio_CDDA then
+            if It.CDDA_Track = 2 then
+               T2_Count := T2_Count + 1;
+               T2_Item  := It;
+               Assert (It.Byte_Size = 10 * 2352,
+                       "Single-bin Track 2 length must stop at Track 3 boundary (23520 B)");
+            elsif It.CDDA_Track = 3 then
+               T3_Count := T3_Count + 1;
+               Assert (It.Byte_Size = 15 * 2352,
+                       "Single-bin Track 3 length must end at EOF (35280 B)");
+            end if;
+         end if;
+      end loop;
+      Assert (TIM_Cnt = 0, "Raw CD-DA PCM bytes must NOT trigger false-positive TIM items");
+      Assert (T2_Count = 1 and then T3_Count = 1, "Both CD-DA tracks must be indexed");
+
+      --  Verify extraction bounds match single-track size (44-byte WAV header + 23520 B PCM)
+      declare
+         Opts     : PSX.App.Controller.Export_Options;
+         WAV_Path : constant String :=
+           Out_Dir & "/item_000" & Character'Val (Character'Pos ('0') + T2_Item.ID) & "_"
+           & PSX.IO.Index_File.Item_Display_Name (T2_Item) & ".wav";
+      begin
+         PSX.App.Controller.Extract_Item (Cue_Path, T2_Item, Out_Dir, Opts, Status => St);
+         Assert (St = Ok and then Ada.Directories.Exists (WAV_Path),
+                 "CD-DA Track 2 extraction must succeed");
+         Assert (Natural (Ada.Directories.Size (WAV_Path)) = 44 + 10 * 2352,
+                 "Extracted Track 2 WAV must NOT include Track 3 samples");
+      end;
+
+      if Ada.Directories.Exists (Reg_Dir) then
+         Ada.Directories.Delete_Tree (Reg_Dir);
+      end if;
+   end Test_CDDA_MultiTrack_And_TIM_Filter;
+
+   procedure Test_Malformed_STR_And_Index (T : in out Fixture) is
+      pragma Unreferenced (T);
+      Asm     : PSX.Video.STR.Frame_Assembler;
+      Sec0    : Byte_Array (0 .. 2047) := (others => 0);
+      Sec1    : Byte_Array (0 .. 2047) := (others => 0);
+      Frm_Buf : Byte_Array (0 .. PSX.Video.STR.Max_Demuxed_Frame - 1) := (others => 0);
+      Done    : Boolean;
+      Len     : Natural;
+      St      : Status_Code;
+      Idx_F   : Ada.Text_IO.File_Type;
+      Bad_Idx : constant String := "obj/test_bad_idx.idx";
+      Cat     : PSX.IO.Index_File.Disc_Catalog;
+   begin
+      --  Start frame 1 expecting 2 chunks
+      PSX.Video.STR.Reset_Assembler (Asm);
+      PSX.Endian.Write_U32_LE (Sec0, 0, PSX.Video.STR.STR_Magic_LE);
+      PSX.Endian.Write_U16_LE (Sec0, 4, 0);
+      PSX.Endian.Write_U16_LE (Sec0, 6, 2);
+      PSX.Endian.Write_U32_LE (Sec0, 8, 1);
+      PSX.Endian.Write_U16_LE (Sec0, 16, 320);
+      PSX.Endian.Write_U16_LE (Sec0, 18, 240);
+      PSX.Endian.Write_U16_LE (Sec0, 20, 16);
+      PSX.Endian.Write_U16_LE (Sec0, 22, 16#3800#);
+      PSX.Endian.Write_U16_LE (Sec0, 24, 1);
+      PSX.Endian.Write_U16_LE (Sec0, 26, 2);
+      PSX.Video.STR.Feed_Sector (Asm, 0, Sec0, Frm_Buf, Done, Len, St);
+      Assert (St = Ok and then not Done, "Chunk 0 of 2 should succeed");
+
+      --  Next sector has different Chunk_Count -> must reject without predicate/range exception
+      Sec1 := Sec0;
+      PSX.Endian.Write_U16_LE (Sec1, 4, 1);
+      PSX.Endian.Write_U16_LE (Sec1, 6, 4);
+      PSX.Video.STR.Feed_Sector (Asm, 1, Sec1, Frm_Buf, Done, Len, St);
+      Assert (St = Invalid_Format and then not Done,
+              "Mismatched Chunk_Count must cleanly return Invalid_Format");
+
+      --  Start a 1-chunk frame after a partial multi-chunk frame -> Dynamic_Predicate holds
+      PSX.Endian.Write_U16_LE (Sec1, 4, 0);
+      PSX.Endian.Write_U16_LE (Sec1, 6, 1);
+      PSX.Endian.Write_U32_LE (Sec1, 8, 2);
+      PSX.Video.STR.Feed_Sector (Asm, 2, Sec1, Frm_Buf, Done, Len, St);
+      Assert (St = Ok and then Done,
+              "New 1-chunk frame after active multi-chunk must maintain Dynamic_Predicate");
+
+      --  Untrusted .idx with oversized TIM width must be rejected cleanly
+      Ada.Text_IO.Create (Idx_F, Ada.Text_IO.Out_File, Bad_Idx);
+      Ada.Text_IO.Put_Line (Idx_F, "PSXIDX v1");
+      Ada.Text_IO.Put_Line (Idx_F, "DISC|dummy.bin");
+      Ada.Text_IO.Put_Line
+        (Idx_F, "ITEM|1|-1|KIND_IMAGE_TIM|BAD|0|1|500|VARIANT_STANDARD_STR|99999|240|0|15|37800|2|4|0|0|0|BPP_15_DIRECT|1|0");
+      Ada.Text_IO.Close (Idx_F);
+      PSX.IO.Index_File.Load_Index (Bad_Idx, Cat, St);
+      Assert (St = Invalid_Format, "Corrupt .idx item width must return Invalid_Format");
+      if Ada.Directories.Exists (Bad_Idx) then
+         Ada.Directories.Delete_File (Bad_Idx);
+      end if;
+
+      --  Verify CUE whitespace normalization & tab tolerance
+      declare
+         Cue_Tst : constant String := "obj/test_ws.cue";
+         Cf      : Ada.Text_IO.File_Type;
+         Sheet   : PSX.IO.CUE.CUE_Sheet;
+      begin
+         Ada.Text_IO.Create (Cf, Ada.Text_IO.Out_File, Cue_Tst);
+         Ada.Text_IO.Put_Line (Cf, "FILE" & ASCII.HT & """game.bin""" & ASCII.HT & "BINARY");
+         Ada.Text_IO.Put_Line (Cf, ASCII.HT & "TRACK" & ASCII.HT & "01" & ASCII.HT & "MODE2/2352");
+         Ada.Text_IO.Put_Line (Cf, ASCII.HT & "INDEX" & ASCII.HT & "01" & ASCII.HT & "00:02:00");
+         Ada.Text_IO.Close (Cf);
+         PSX.IO.CUE.Parse_File (Cue_Tst, Sheet, St);
+         Assert (St = Ok and then Sheet.Track_Count = 1 and then Sheet.Tracks (1).Start_LBA = 150,
+                 "Tab-delimited CUE must parse LBA=150 cleanly");
+         if Ada.Directories.Exists (Cue_Tst) then
+            Ada.Directories.Delete_File (Cue_Tst);
+         end if;
+      end;
+
+      --  Verify Convert_Standalone guards untrusted VAG Data_Size >= 2^31 & empty paths cleanly
+      declare
+         Vag_Tst : constant String := "obj/test_oversize.vag";
+         Out_Wav : constant String := "obj/test_oversize.wav";
+         Vag_Buf : Byte_Array (0 .. 63) := (others => 0);
+         Opts    : PSX.App.Controller.Export_Options;
+         Conv_St : Status_Code;
+      begin
+         PSX.Endian.Write_U32_BE (Vag_Buf, 0, 16#5641_4770#); -- "VAGp"
+         PSX.Endian.Write_U32_BE (Vag_Buf, 4, 3);
+         PSX.Endian.Write_U32_BE (Vag_Buf, 12, 16#FFFF_FFFF#); -- >= 2^31 untrusted size
+         PSX.Endian.Write_U32_BE (Vag_Buf, 16, 22050);
+         PSX.IO.Files.Write_Entire_File (Vag_Tst, Vag_Buf, Conv_St);
+         Assert (Conv_St = Ok, "Failed to write synthetic oversize VAG");
+
+         PSX.App.Controller.Convert_Standalone (Vag_Tst, Out_Wav, Opts, null, null, Conv_St);
+         Assert (Conv_St = Ok, "VAG clamped to available file bytes must decode without Constraint_Error");
+         if Ada.Directories.Exists (Vag_Tst) then
+            Ada.Directories.Delete_File (Vag_Tst);
+         end if;
+         if Ada.Directories.Exists (Out_Wav) then
+            Ada.Directories.Delete_File (Out_Wav);
+         end if;
+
+         PSX.App.Controller.Convert_Standalone ("", "", Opts, null, null, Conv_St);
+         Assert (Conv_St = IO_Error, "Empty paths in Convert_Standalone must return IO_Error cleanly");
+      end;
+
+      --  Verify STR Feed_Sector rejects undersized Frame_Buf without silent truncation (A-08)
+      declare
+         Small_Buf : Byte_Array (0 .. 511) := (others => 0);
+      begin
+         PSX.Video.STR.Reset_Assembler (Asm);
+         PSX.Video.STR.Feed_Sector (Asm, 0, Sec0, Small_Buf, Done, Len, St);
+         Assert (St = Buffer_Too_Small and then not Done,
+                 "Undersized STR Frame_Buf must return Buffer_Too_Small (not silently truncate)");
+      end;
+
+      --  Verify 0-sector disc rejected cleanly (A-10) & truncated ECM rejected cleanly (A-10)
+      declare
+         Tiny_Bin : constant String := "obj/test_tiny.bin";
+         Bad_ECM  : constant String := "obj/test_trunc.ecm";
+         Tiny_Buf : constant Byte_Array (0 .. 99) := (others => 0);
+         ECM_Buf  : constant Byte_Array (0 .. 9) :=
+           (Character'Pos ('E'), Character'Pos ('C'), Character'Pos ('M'), 0,
+            16#0C#, -- type 0 literal run, count = 4 bytes (Num=3 -> 3<<2 = 12)
+            1, 2, 3, 4, 0); -- missing 0xFFFFFFFF terminator!
+         D        : PSX.IO.Disc.Disc_Reader;
+         E        : PSX.IO.ECM.ECM_Reader;
+         IO_St    : Status_Code;
+      begin
+         PSX.IO.Files.Write_Entire_File (Tiny_Bin, Tiny_Buf, IO_St);
+         Assert (IO_St = Ok, "Failed to write tiny bin");
+         PSX.IO.Disc.Open (D, Tiny_Bin, IO_St);
+         Assert (IO_St = Truncated_Input and then not PSX.IO.Disc.Is_Open (D),
+                 "Sub-sector (<2048 B) disc must return Truncated_Input cleanly");
+         if Ada.Directories.Exists (Tiny_Bin) then
+            Ada.Directories.Delete_File (Tiny_Bin);
+         end if;
+
+         PSX.IO.Files.Write_Entire_File (Bad_ECM, ECM_Buf, IO_St);
+         Assert (IO_St = Ok, "Failed to write truncated ECM");
+         PSX.IO.ECM.Open (E, Bad_ECM, IO_St);
+         Assert (IO_St = Truncated_Input and then not PSX.IO.ECM.Is_Open (E),
+                 "Truncated ECM without 0xFFFFFFFF terminator must return Truncated_Input");
+          if Ada.Directories.Exists (Bad_ECM) then
+             Ada.Directories.Delete_File (Bad_ECM);
+          end if;
+       end;
+
+      --  Verify BS v3 invalid DC prefix (>8 ones) and missing-EOB AC stream return Corrupt_Bitstream
+      declare
+         W_DC    : BS_Bit_Writer;
+         DC_Len  : Natural;
+         W_AC    : BS_Bit_Writer;
+         AC_Len  : Natural;
+         RGB_Out : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+         BS_St   : Status_Code;
+         H_V3    : constant PSX.Video.BS.BS_Header := (MDEC_Codes => 64, Q_Scale => 1, Version => 3);
+         H_V2    : constant PSX.Video.BS.BS_Header := (MDEC_Codes => 128, Q_Scale => 1, Version => 2);
+      begin
+         --  9 consecutive '1' bits exceeds MPEG-1 DC size maximum of 8
+         Emit_Bits (W_DC, 16#1FF#, 9);
+         Emit_Bits (W_DC, 0, 16);
+         Flush_Bits (W_DC, DC_Len);
+         PSX.Video.BS.Decode_Bitstream_RGB24
+           (W_DC.Buf, 0, DC_Len, H_V3, 16, 16,
+            (others => 16), PSX.Video.Chroma_Nearest, RGB_Out, BS_St);
+         Assert (BS_St = Corrupt_Bitstream,
+                 "BS v3 DC size > 8 prefix must return Corrupt_Bitstream");
+
+         --  BS v2 block with 10-bit DC=0 followed by 66 non-EOB AC codes ("110" = run 0, level +1)
+         Emit_Bits (W_AC, 0, 10);
+         for K in 1 .. 66 loop
+            Emit_Bits (W_AC, 2#110#, 3);
+         end loop;
+         Flush_Bits (W_AC, AC_Len);
+         PSX.Video.BS.Decode_Bitstream_RGB24
+           (W_AC.Buf, 0, AC_Len, H_V2, 16, 16,
+            (others => 16), PSX.Video.Chroma_Nearest, RGB_Out, BS_St);
+         Assert (BS_St = Corrupt_Bitstream,
+                 "BS block exceeding 65 AC steps without EOB must return Corrupt_Bitstream");
+      end;
+
+      --  Verify ISO9660 Parse_Directory_Sector returns Buffer_Too_Small instead of dropping entries
+      declare
+         Dir_Sec : Byte_Array (0 .. 2047) := (others => 0);
+         Small_E : PSX.CD.ISO9660.Dir_Entry_Array (0 .. 0);
+         Cnt     : Natural;
+         ISO_St  : Status_Code;
+      begin
+         --  Record 1 at offset 0: length 36, name "A"
+         Dir_Sec (0)  := 36;
+         Dir_Sec (32) := 1;
+         Dir_Sec (33) := Character'Pos ('A');
+         --  Record 2 at offset 36: length 36, name "B"
+         Dir_Sec (36)      := 36;
+         Dir_Sec (36 + 32) := 1;
+         Dir_Sec (36 + 33) := Character'Pos ('B');
+         PSX.CD.ISO9660.Parse_Directory_Sector (Dir_Sec, Small_E, Cnt, ISO_St);
+         Assert (ISO_St = Buffer_Too_Small and then Cnt = 1,
+                 "ISO9660 Parse_Directory_Sector must return Buffer_Too_Small when Entries is full");
+      end;
+
+      --  Verify Index_File sanitizes '|' delimiter in Volume_ID & item name for safe round-trip
+      declare
+         San_Idx  : constant String := "obj/test_san_idx.idx";
+         Cat_Out  : PSX.IO.Index_File.Disc_Catalog;
+         Cat_In   : PSX.IO.Index_File.Disc_Catalog;
+         It       : PSX.Index.Disc_Item := (others => <>);
+         Idx_St   : Status_Code;
+      begin
+         Cat_Out.Disc_Path     := Ada.Strings.Unbounded.To_Unbounded_String ("disc|one.bin");
+         Cat_Out.Volume_ID     := Ada.Strings.Unbounded.To_Unbounded_String ("VOL|BAD");
+         Cat_Out.Total_Sectors := 100;
+         It.ID                 := 1;
+         It.Kind               := PSX.Index.Kind_Audio_XA;
+         It.Name (1 .. 7)      := "A|B|C.X";
+         It.Name_Len           := 7;
+         It.Start_Sector       := 10;
+         It.End_Sector         := 20;
+         It.Bits_Per_Sample    := 4;
+         Cat_Out.Items.Append (It);
+
+         PSX.IO.Index_File.Save_Index (San_Idx, Cat_Out, Idx_St);
+         Assert (Idx_St = Ok, "Save_Index with pipe characters must succeed");
+         PSX.IO.Index_File.Load_Index (San_Idx, Cat_In, Idx_St);
+         Assert (Idx_St = Ok and then Natural (Cat_In.Items.Length) = 1,
+                 "Load_Index must round-trip sanitized pipe fields cleanly");
+         if Ada.Directories.Exists (San_Idx) then
+            Ada.Directories.Delete_File (San_Idx);
+         end if;
+      end;
+    end Test_Malformed_STR_And_Index;
+
+   procedure Test_Audio_Dither_Downsample_And_Reuse (T : in out Fixture) is
+      pragma Unreferenced (T);
+      use Ada.Numerics.Long_Elementary_Functions;
+
+      --  1. HP-TPDF dither: deterministic, chunk-invariant, bounded +/-1 LSB, zero-mean on DC
+      In_N   : constant Natural := 400;
+      In_DC  : constant I16_Array (0 .. In_N * 2 - 1) := (others => 1000);
+      Out_A  : I16_Array (0 .. 1600) := (others => 0);
+      Out_B  : I16_Array (0 .. 1600) := (others => 0);
+      Flsh_A : I16_Array (0 .. 127) := (others => 0);
+      Flsh_B : I16_Array (0 .. 127) := (others => 0);
+      P1, P2 : PSX.Audio.Enhance.Audio_Processor_State;
+      G_A, F_A, G_B, F_B : Natural;
+      St     : Status_Code;
+      Sum_Err : I64 := 0;
+      Changed : Natural := 0;
+   begin
+      PSX.Audio.Enhance.Init_Processor
+        (P1, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+      PSX.Audio.Enhance.Process_Chunk (P1, In_DC, In_DC'Length, Out_A, G_A, St);
+      Assert (St = Ok and then G_A > 0, "Dithered resample single-shot must succeed");
+      PSX.Audio.Enhance.Flush_Processor (P1, Flsh_A, F_A, St);
+      Assert (St = Ok, "Dithered resample flush must succeed");
+
+      --  Chunk-split streaming must produce bit-exact identical dithered output
+      PSX.Audio.Enhance.Init_Processor
+        (P2, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+      declare
+         Pos : Natural := 0;
+         Tmp : I16_Array (0 .. 511);
+         Got : Natural;
+      begin
+         G_B := 0;
+         while Pos < In_N loop
+            declare
+               Take : constant Natural := Natural'Min (53, In_N - Pos);
+               Chk  : constant I16_Array (0 .. Take * 2 - 1) := (others => 1000);
+            begin
+               PSX.Audio.Enhance.Process_Chunk (P2, Chk, Chk'Length, Tmp, Got, St);
+               Assert (St = Ok, "Dithered streamed chunk must succeed");
+               for I in 0 .. Got - 1 loop
+                  Out_B (G_B + I) := Tmp (I);
+               end loop;
+               G_B := G_B + Got;
+               Pos := Pos + Take;
+            end;
+         end loop;
+         PSX.Audio.Enhance.Flush_Processor (P2, Flsh_B, F_B, St);
+         Assert (St = Ok, "Dithered streamed flush must succeed");
+      end;
+
+      Assert (G_A = G_B and then F_A = F_B, "Dithered chunk streaming length must match");
+      for I in 0 .. G_A - 1 loop
+         Assert (Out_A (I) = Out_B (I), "HP-TPDF dither must be bit-exact chunk-invariant");
+         declare
+            Diff : constant I32 := I32 (Out_A (I)) - 1000;
+         begin
+            Assert (abs Diff <= 1, "HP-TPDF dither on constant DC must stay within +/-1 LSB");
+            if Diff /= 0 then
+               Changed := Changed + 1;
+            end if;
+            Sum_Err := Sum_Err + I64 (Diff);
+         end;
+      end loop;
+      Assert (Changed > 0, "HP-TPDF dither must actively perturb LSBs");
+      Assert (abs (Sum_Err) < I64 (G_A) / 10, "HP-TPDF dither must remain near zero DC mean");
+
+      --  2. Anti-aliased downsampling (96000 Hz -> 48000 Hz):
+      --     A 35 kHz tone (> 24 kHz Nyquist) must be attenuated by > 40 dB (not aliased to 13 kHz!)
+      declare
+         Src_R  : constant PSX.Audio.Sample_Rate_Hz := 96000;
+         In_F   : constant Natural := 1024;
+         In_Hi  : I16_Array (0 .. In_F - 1);
+         In_DC2 : constant I16_Array (0 .. In_F - 1) := (others => 7777);
+         Out_M  : constant Natural := PSX.Audio.Enhance.Max_Output_Samples (In_F, Src_R, 48000, 1);
+         Fl_M   : constant Natural := PSX.Audio.Enhance.Max_Flush_Samples (Src_R, 48000, 1);
+         Out_D  : I16_Array (0 .. Out_M - 1);
+         Fl_D   : I16_Array (0 .. Fl_M - 1);
+         Got_D, Got_F : Natural;
+         Pow_In  : Long_Float := 0.0;
+         Pow_Out : Long_Float := 0.0;
+         Atten_dB : Long_Float;
+      begin
+         for F in 0 .. In_F - 1 loop
+            declare
+               T_Sec : constant Long_Float := Long_Float (F) / Long_Float (Src_R);
+               V     : constant Long_Float := 20000.0 * Sin (2.0 * Ada.Numerics.Pi * 35000.0 * T_Sec);
+            begin
+               In_Hi (F) := I16 (V);
+               Pow_In := Pow_In + V * V;
+            end;
+         end loop;
+
+         --  Reuse P1 after Init_Processor to verify zero stale state leakage
+         PSX.Audio.Enhance.Init_Processor
+           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+         PSX.Audio.Enhance.Process_Chunk (P1, In_Hi, In_Hi'Length, Out_D, Got_D, St);
+         Assert (St = Ok and then Got_D > 400, "96k->48k anti-aliased downsample must succeed");
+         PSX.Audio.Enhance.Flush_Processor (P1, Fl_D, Got_F, St);
+         Assert (St = Ok, "96k->48k downsample flush must succeed");
+
+         for F in 32 .. Got_D - 32 loop
+            declare
+               V : constant Long_Float := Long_Float (Out_D (F));
+            begin
+               Pow_Out := Pow_Out + V * V;
+            end;
+         end loop;
+         Atten_dB := 10.0 * Log ((Pow_In / Long_Float (In_F))
+                                 / Long_Float'Max (1.0e-6, Pow_Out / Long_Float (Got_D - 64)), 10.0);
+         Assert (Atten_dB > 40.0,
+                 "Downsample AA filter must suppress 35kHz alias by >40 dB (got"
+                 & Long_Float'Image (Atten_dB) & " dB)");
+
+         --  Buffer/state reuse check: re-init P1 and overwrite Out_D with exact DC unity
+         PSX.Audio.Enhance.Init_Processor
+           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+         PSX.Audio.Enhance.Process_Chunk (P1, In_DC2, In_DC2'Length, Out_D, Got_D, St);
+         Assert (St = Ok and then Got_D > 400, "Reused state/buffer DC downsample must succeed");
+          for F in 0 .. Got_D - 1 loop
+             Assert (Out_D (F) = 7777, "Reused downsampler must preserve exact DC unity");
+          end loop;
+       end;
+
+      --  3. Native-rate passthrough with Dither=True, DC_Remove=False must stay bit-exact
+      declare
+         Passthrough_Opts : constant PSX.Audio.Enhance.Audio_Enhance_Options :=
+           (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_Native);
+         In_Pass  : constant I16_Array (0 .. 15) :=
+           (-32768, -12345, -1, 0, 1, 42, 1000, 32767,
+            -100, 200, -300, 400, -500, 600, -700, 800);
+         Out_Pass : I16_Array (0 .. 15) := (others => 0);
+         Got_P    : Natural;
+      begin
+         Assert (not PSX.Audio.Enhance.Is_Enabled (Passthrough_Opts),
+                 "Dither-only at native rate without DC removal must not enable processing");
+         PSX.Audio.Enhance.Init_Processor (P1, 37800, 2, Passthrough_Opts);
+         PSX.Audio.Enhance.Process_Chunk (P1, In_Pass, In_Pass'Length, Out_Pass, Got_P, St);
+         Assert (St = Ok and then Got_P = In_Pass'Length, "Native passthrough must succeed");
+         for I in In_Pass'Range loop
+            Assert (Out_Pass (I) = In_Pass (I),
+                    "Native-rate passthrough must remain bit-exact without injected dither noise");
+         end loop;
+      end;
+    end Test_Audio_Dither_Downsample_And_Reuse;
+
+   procedure Test_Video_Linear_Light_And_PSNR (T : in out Fixture) is
+      pragma Unreferenced (T);
+      use Ada.Numerics.Long_Elementary_Functions;
+
+      function Compute_PSNR_64 (A, B : Byte_Array; Count : Natural) return Long_Float is
+         SSE : Long_Float := 0.0;
+         MSE : Long_Float;
+      begin
+         for I in 0 .. Count - 1 loop
+            declare
+               Diff : constant Long_Float := Long_Float (Integer (A (I)) - Integer (B (I)));
+            begin
+               SSE := SSE + Diff * Diff;
+            end;
+         end loop;
+         if SSE = 0.0 then
+            return 999.0; -- explicit MSE == 0 guard
+         end if;
+         MSE := SSE / Long_Float (Count);
+         return 10.0 * Log ((255.0 * 255.0) / MSE, 10.0);
+      end Compute_PSNR_64;
+
+      Src_W : constant PSX.Video.Video_Width  := 16;
+      Src_H : constant PSX.Video.Video_Height := 16;
+      Src   : Byte_Array (0 .. Src_W * Src_H * 3 - 1) := (others => 0);
+      Tmp   : Byte_Array (0 .. 32 * 16 * 6 - 1) := (others => 0);
+      Dst_G : Byte_Array (0 .. 32 * 32 * 3 - 1) := (others => 0);
+      Dst_L : Byte_Array (0 .. 32 * 32 * 3 - 1) := (others => 0);
+   begin
+      --  1. Constant color exact round-trip in linear-light mode across every color
+      for I in 0 .. Src_W * Src_H - 1 loop
+         Src (I * 3)     := 37;
+         Src (I * 3 + 1) := 142;
+         Src (I * 3 + 2) := 229;
+      end loop;
+      PSX.Video.Enhance.Upscale_RGB24
+        (Src_W, Src_H, PSX.Video.Enhance.Scale_2x, PSX.Video.Enhance.Kernel_Lanczos3,
+         Src, Tmp, Dst_L, Linear_Light => True);
+      PSX.Video.Enhance.Upscale_RGB24
+        (Src_W, Src_H, PSX.Video.Enhance.Scale_2x, PSX.Video.Enhance.Kernel_Lanczos3,
+         Src, Tmp, Dst_G, Linear_Light => False);
+      Assert (Compute_PSNR_64 (Dst_L, Dst_G, Dst_L'Length) = 999.0,
+              "Linear-light and gamma upscalers must preserve exact constant colors (MSE = 0)");
+
+      --  2. High-contrast 1px black/white checkerboard: linear-light scaling preserves
+      --     physical 50% radiance (~186 sRGB) instead of gamma-space darkening (~128 sRGB)
+      for Y in 0 .. Src_H - 1 loop
+         for X in 0 .. Src_W - 1 loop
+            declare
+               Idx : constant Natural := (Y * Src_W + X) * 3;
+               V   : constant U8 := (if ((X + Y) mod 2) = 0 then 0 else 255);
+            begin
+               Src (Idx)     := V;
+               Src (Idx + 1) := V;
+               Src (Idx + 2) := V;
+            end;
+         end loop;
+      end loop;
+      PSX.Video.Enhance.Upscale_RGB24
+        (Src_W, Src_H, PSX.Video.Enhance.Scale_2x, PSX.Video.Enhance.Kernel_Catmull_Rom,
+         Src, Tmp, Dst_G, Linear_Light => False);
+      PSX.Video.Enhance.Upscale_RGB24
+        (Src_W, Src_H, PSX.Video.Enhance.Scale_2x, PSX.Video.Enhance.Kernel_Catmull_Rom,
+         Src, Tmp, Dst_L, Linear_Light => True);
+      declare
+         Sum_G, Sum_L : U64 := 0;
+      begin
+         for I in 0 .. Dst_G'Length - 1 loop
+            Sum_G := Sum_G + U64 (Dst_G (I));
+            Sum_L := Sum_L + U64 (Dst_L (I));
+         end loop;
+         Assert (Sum_L > Sum_G,
+                 "Linear-light upscaling of high-contrast detail must avoid gamma darkening");
+      end;
+
+      --  3. Exhaustive Color_LUT O(1) inverse table round-trip & monotonicity check
+      for U in U8'Range loop
+         Assert (PSX.Video.Color_LUT.From_Linear_12 (PSX.Video.Color_LUT.To_Linear_12 (U)) = U,
+                 "Color_LUT From_Linear_12(To_Linear_12(u)) must round-trip all 256 sRGB values");
+      end loop;
+      Assert (PSX.Video.Color_LUT.From_Linear_12 (0) = 0
+              and then PSX.Video.Color_LUT.From_Linear_12 (4095) = 255,
+              "Color_LUT inverse endpoints must map 0->0 and 4095->255");
+      for L in PSX.Video.Color_LUT.Linear_12 range 0 .. 4094 loop
+         Assert (PSX.Video.Color_LUT.From_Linear_12 (L)
+                 <= PSX.Video.Color_LUT.From_Linear_12 (L + 1),
+                 "Color_LUT inverse LUT must be monotonically non-decreasing");
+      end loop;
+   end Test_Video_Linear_Light_And_PSNR;
+
    function Suite return AUnit.Test_Suites.Access_Test_Suite is
       S : constant AUnit.Test_Suites.Access_Test_Suite := AUnit.Test_Suites.New_Suite;
    begin
@@ -835,8 +1576,18 @@ package body Test_Phase6 is
                                  Test_Audio_DC_Remove_And_Fade'Access));
       S.Add_Test (Caller.Create ("Audio Lanczos-4 Windowed-Sinc Resampler & Streaming",
                                  Test_Audio_Sinc_Resampler_Quality_And_Streaming'Access));
+      S.Add_Test (Caller.Create ("Audio HP-TPDF Dither, AA Downsampling & Buffer Reuse",
+                                 Test_Audio_Dither_Downsample_And_Reuse'Access));
+      S.Add_Test (Caller.Create ("Video 16-Bit Intermediate, Linear-Light & 64-Bit PSNR",
+                                 Test_Video_Linear_Light_And_PSNR'Access));
       S.Add_Test (Caller.Create ("Controller End-to-End Video/Audio Preview & Enhanced AVI",
                                  Test_Controller_End_To_End_Enhancements'Access));
+      S.Add_Test (Caller.Create ("Concurrency Worker Exception & Abort Safety",
+                                 Test_Concurrency_Exception_Safety'Access));
+      S.Add_Test (Caller.Create ("Single-Bin CD-DA Track Bounds & TIM Audio Filter",
+                                 Test_CDDA_MultiTrack_And_TIM_Filter'Access));
+      S.Add_Test (Caller.Create ("Malformed STR, Untrusted Index & Tabbed CUE Parsing",
+                                 Test_Malformed_STR_And_Index'Access));
       return S;
    end Suite;
 

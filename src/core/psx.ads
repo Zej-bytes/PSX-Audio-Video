@@ -40,12 +40,22 @@ is
 
    --  Clamp an I32 value into the signed 16-bit PCM range (-32768 .. 32767).
    function Clamp_I16 (Value : I32) return I16
-     with Global => null,
+     with Global         => null,
+          Depends        => (Clamp_I16'Result => Value),
+          Contract_Cases =>
+            (Value < -32768             => Clamp_I16'Result = -32768,
+             Value > 32767              => Clamp_I16'Result = 32767,
+             (Value in -32768 .. 32767) => I32 (Clamp_I16'Result) = Value),
           Inline;
 
    --  Clamp an I32 value into the unsigned 8-bit pixel range (0 .. 255).
    function Clamp_U8 (Value : I32) return U8
-     with Global => null,
+     with Global         => null,
+          Depends        => (Clamp_U8'Result => Value),
+          Contract_Cases =>
+            (Value < 0          => Clamp_U8'Result = 0,
+             Value > 255        => Clamp_U8'Result = 255,
+             (Value in 0 .. 255) => I32 (Clamp_U8'Result) = Value),
           Inline;
 
    function Clamp_I16 (Value : I32) return I16 is

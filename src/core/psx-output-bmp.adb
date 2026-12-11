@@ -5,8 +5,8 @@ package body PSX.Output.BMP
 is
    procedure Write_BMP_Header
      (Out_Buf    : in out Byte_Array;
-      Width      : Image_Dim;
-      Height     : Image_Dim;
+      Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
       BPP        : U16;
       Pixel_Size : U32)
      with Global => null,
@@ -38,8 +38,8 @@ is
    end Write_BMP_Header;
 
    procedure Encode_RGBA
-     (Width      : Image_Dim;
-      Height     : Image_Dim;
+     (Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
       RGBA       : Byte_Array;
       Out_Buf    : out Byte_Array;
       Bytes_Used : out Natural;
@@ -86,8 +86,8 @@ is
    end Encode_RGBA;
 
    procedure Encode_RGB
-     (Width      : Image_Dim;
-      Height     : Image_Dim;
+     (Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
       RGB        : Byte_Array;
       Out_Buf    : out Byte_Array;
       Bytes_Used : out Natural;

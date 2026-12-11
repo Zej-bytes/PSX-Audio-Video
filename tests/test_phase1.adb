@@ -9,12 +9,14 @@ with PSX.Endian;
 with PSX.Bitstream;
 with PSX.CD;
 with PSX.IO.Disc;
+with PSX.IO.Files;
 with PSX.Concurrency.Ring_Buffer;
 with PSX.Concurrency.Reorder;
 
 package body Test_Phase1 is
 
    package Caller is new AUnit.Test_Caller (Fixture);
+   use type PSX.IO.Files.Byte_Array_Access;
 
    procedure Test_Endian (T : in out Fixture) is
       pragma Unreferenced (T);
@@ -171,6 +173,25 @@ package body Test_Phase1 is
       end if;
    end Test_Disc_And_CUE;
 
+   procedure Test_IO_Files_Zero_Byte (T : in out Fixture) is
+      pragma Unreferenced (T);
+      Empty_Path : constant String := "obj/test_empty_file.bin";
+      EF         : Ada.Streams.Stream_IO.File_Type;
+      Data       : PSX.IO.Files.Byte_Array_Access := null;
+      St         : Status_Code := Ok;
+   begin
+      Ada.Streams.Stream_IO.Create (EF, Ada.Streams.Stream_IO.Out_File, Empty_Path);
+      Ada.Streams.Stream_IO.Close (EF);
+
+      PSX.IO.Files.Read_Entire_File (Empty_Path, Data, St);
+      Assert (St = Truncated_Input, "Zero-byte Read_Entire_File must return Truncated_Input");
+      Assert (Data = null, "Zero-byte Read_Entire_File must leave Data = null");
+
+      if Ada.Directories.Exists (Empty_Path) then
+         Ada.Directories.Delete_File (Empty_Path);
+      end if;
+   end Test_IO_Files_Zero_Byte;
+
    procedure Test_Concurrency_Pipelines (T : in out Fixture) is
       pragma Unreferenced (T);
       type Work_Item is record
@@ -266,6 +287,7 @@ package body Test_Phase1 is
       Ret.Add_Test (Caller.Create ("PSX.Bitstream", Test_Bitstream'Access));
       Ret.Add_Test (Caller.Create ("PSX.CD Sector Parser", Test_CD_Sector'Access));
       Ret.Add_Test (Caller.Create ("PSX.IO.Disc & CUE", Test_Disc_And_CUE'Access));
+      Ret.Add_Test (Caller.Create ("PSX.IO.Files Zero-Byte Guard", Test_IO_Files_Zero_Byte'Access));
       Ret.Add_Test (Caller.Create ("PSX.Concurrency Ring/Reorder", Test_Concurrency_Pipelines'Access));
       return Ret;
    end Suite;

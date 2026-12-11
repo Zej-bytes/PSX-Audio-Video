@@ -23,6 +23,9 @@ package PSX.Concurrency.Ring_Buffer is
       --  Reset to empty, open state (call only when quiescent).
       procedure Reset;
 
+      --  Non-blocking drain for post-join cleanup of abandoned queued items.
+      procedure Drain_Unconsumed (Item : out Element_Type; Got_Item : out Boolean);
+
       function Count return Natural;
       function Is_Closed return Boolean;
       function Is_Aborted return Boolean;

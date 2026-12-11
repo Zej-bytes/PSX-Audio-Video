@@ -1,4 +1,5 @@
 with Ada.Streams.Stream_IO;
+with Ada.Strings.Unbounded;
 with Ada.Containers.Vectors;
 with PSX.Audio;
 with PSX.Output.AVI;
@@ -38,14 +39,20 @@ package PSX.IO.Files is
 
    procedure Close_WAV (W : in out WAV_Writer; Status : out Status_Code);
 
-   --  Streaming RIFF/AVI 1.0 writer with idx1 index and audio interleaving.
+   --  Streaming RIFF/AVI 1.0 + OpenDML 2.0 (AVIX) writer with automatic
+   --  section rollover so uncompressed 4x-upscaled AVIs (> 1 GiB / > 4 GiB)
+   --  keep valid 64-bit OpenDML super-indexes across all media players.
+   Default_OpenDML_Split_Bytes : constant U64 := 900_000_000;
+
    type AVI_Writer is limited private;
 
    procedure Open_AVI
-     (W      : in out AVI_Writer;
-      Path   : String;
-      Params : PSX.Output.AVI.AVI_Params;
-      Status : out Status_Code);
+     (W           : in out AVI_Writer;
+      Path        : String;
+      Params      : PSX.Output.AVI.AVI_Params;
+      Status      : out Status_Code;
+      OpenDML     : Boolean := False;
+      Split_Bytes : U64     := Default_OpenDML_Split_Bytes);
 
    procedure Write_AVI_Video_RGB24
      (W      : in out AVI_Writer;
@@ -83,14 +90,44 @@ private
    package Idx1_Vectors is new Ada.Containers.Vectors
      (Index_Type => Natural, Element_Type => Idx1_Rec);
 
+   type Std_Idx_Rec is record
+      Rel_Data_Offset : U32 := 0;
+      Chunk_Size      : U32 := 0;
+   end record;
+
+   package Std_Idx_Vectors is new Ada.Containers.Vectors
+     (Index_Type => Natural, Element_Type => Std_Idx_Rec);
+
    type AVI_Writer is limited record
-      File         : Ada.Streams.Stream_IO.File_Type;
-      Opened       : Boolean := False;
-      Params       : PSX.Output.AVI.AVI_Params;
-      Frame_Count  : U32 := 0;
-      Audio_Bytes  : U32 := 0;
-      Movi_Bytes   : U32 := 0;
-      Index_List   : Idx1_Vectors.Vector;
+      File                 : Ada.Streams.Stream_IO.File_Type;
+      Out_Path             : Ada.Strings.Unbounded.Unbounded_String :=
+        Ada.Strings.Unbounded.Null_Unbounded_String;
+      Opened               : Boolean := False;
+      Params               : PSX.Output.AVI.AVI_Params;
+      OpenDML_Active       : Boolean := False;
+      In_Ext_Section       : Boolean := False;
+      Split_Limit          : U64 := Default_OpenDML_Split_Bytes;
+      File_Pos             : U64 := 0;
+      Total_Frames         : U64 := 0;
+      Riff0_Frames         : U64 := 0;
+      Audio_Bytes          : U64 := 0;
+      Section_Riff_Pos     : U64 := 0;
+      Section_Movi_Hdr_Pos : U64 := 0;
+      Section_Base_Offset  : U64 := 0;
+      Section_Movi_Bytes   : U64 := 0;
+      Section_Vid_Dur      : U64 := 0;
+      Section_Aud_Dur      : U64 := 0;
+      Riff0_Movi_Bytes     : U32 := 0;
+      Riff0_Idx1_Bytes     : U32 := 0;
+      Index_List           : Idx1_Vectors.Vector;
+      Sec_Vid_List         : Std_Idx_Vectors.Vector;
+      Sec_Aud_List         : Std_Idx_Vectors.Vector;
+      Video_Super          : PSX.Output.AVI.Super_Index_Array
+        (0 .. PSX.Output.AVI.Max_Super_Index_Entries - 1);
+      Video_Super_Cnt      : PSX.Output.AVI.Super_Index_Count := 0;
+      Audio_Super          : PSX.Output.AVI.Super_Index_Array
+        (0 .. PSX.Output.AVI.Max_Super_Index_Entries - 1);
+      Audio_Super_Cnt      : PSX.Output.AVI.Super_Index_Count := 0;
    end record;
 
 end PSX.IO.Files;

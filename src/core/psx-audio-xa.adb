@@ -10,16 +10,17 @@ is
      (if B >= 128 then I32 (B) - 256 else I32 (B))
      with Global => null;
 
+   type Shift_Pow2_Table is array (0 .. 12) of I32;
+   Pow2_Table : constant Shift_Pow2_Table :=
+     (1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, 4096);
+
    function Shift_Left_I32 (V : I32; Amount : Natural) return I32
      with Global => null,
-          Pre    => V in -128 .. 127 and then Amount <= 12
+          Pre    => V in -128 .. 127 and then Amount <= 12,
+          Post   => Shift_Left_I32'Result in -524_288 .. 524_288
    is
-      Factor : I32 := 1;
    begin
-      for I in 1 .. Amount loop
-         Factor := Factor * 2;
-      end loop;
-      return V * Factor;
+      return V * Pow2_Table (Amount);
    end Shift_Left_I32;
 
    procedure Decode_Sector
@@ -48,12 +49,14 @@ is
       if not Coding.Bits_Per_Sample_8 then
          --  4-bit CD-XA ADPCM: 18 sound groups x 8 sound units x 28 samples
          for SG in 0 .. Sound_Groups_Per_Sector - 1 loop
+            pragma Loop_Invariant (Out_Pos = SG * 224);
             declare
                SG_Base : constant Natural := SG * Bytes_Per_Sound_Group;
             begin
                if Coding.Stereo then
                   --  4 stereo pairs: (SU=0 L, SU=1 R), (2,3), (4,5), (6,7)
                   for Pair in 0 .. 3 loop
+                     pragma Loop_Invariant (Out_Pos = (SG * 4 + Pair) * 56);
                      declare
                         SU_L   : constant Natural := Pair * 2;
                         SU_R   : constant Natural := Pair * 2 + 1;
@@ -73,6 +76,7 @@ is
                         end if;
 
                         for I in 0 .. 27 loop
+                           pragma Loop_Invariant (Out_Pos = (SG * 4 + Pair) * 56 + I * 2);
                            declare
                               B    : constant U8 := Sector_Data (SG_Base + 16 + I * 4 + Pair);
                               D_L  : constant I32 := Shift_Left_I32 (Sign_Extend_4 (B and 16#0F#), 12 - Sh_L);
@@ -90,6 +94,7 @@ is
                else
                   --  Mono: 8 sequential sound units
                   for SU in 0 .. 7 loop
+                     pragma Loop_Invariant (Out_Pos = (SG * 8 + SU) * 28);
                      declare
                         Param : constant U8 := Sector_Data (SG_Base + 4 + SU);
                         Sh    : Natural := Natural (Param and 16#0F#);
@@ -103,6 +108,7 @@ is
                         end if;
 
                         for I in 0 .. 27 loop
+                           pragma Loop_Invariant (Out_Pos = (SG * 8 + SU) * 28 + I);
                            declare
                               B   : constant U8 := Sector_Data (SG_Base + 16 + I * 4 + Byte_Col);
                               Nib : constant U8 := (if High_Nib then Shift_Right (B, 4) else (B and 16#0F#));
@@ -121,11 +127,13 @@ is
       else
          --  8-bit CD-XA ADPCM: 18 sound groups x 4 sound units x 28 samples
          for SG in 0 .. Sound_Groups_Per_Sector - 1 loop
+            pragma Loop_Invariant (Out_Pos = SG * 112);
             declare
                SG_Base : constant Natural := SG * Bytes_Per_Sound_Group;
             begin
                if Coding.Stereo then
                   for Pair in 0 .. 1 loop
+                     pragma Loop_Invariant (Out_Pos = (SG * 2 + Pair) * 56);
                      declare
                         SU_L  : constant Natural := Pair * 2;
                         SU_R  : constant Natural := Pair * 2 + 1;
@@ -145,6 +153,7 @@ is
                         end if;
 
                         for I in 0 .. 27 loop
+                           pragma Loop_Invariant (Out_Pos = (SG * 2 + Pair) * 56 + I * 2);
                            declare
                               B_L : constant U8 := Sector_Data (SG_Base + 16 + I * 4 + SU_L);
                               B_R : constant U8 := Sector_Data (SG_Base + 16 + I * 4 + SU_R);
@@ -162,6 +171,7 @@ is
                   end loop;
                else
                   for SU in 0 .. 3 loop
+                     pragma Loop_Invariant (Out_Pos = (SG * 4 + SU) * 28);
                      declare
                         Param  : constant U8 := Sector_Data (SG_Base + 4 + SU);
                         Sh     : Natural := Natural (Param and 16#0F#);
@@ -173,6 +183,7 @@ is
                         end if;
 
                         for I in 0 .. 27 loop
+                           pragma Loop_Invariant (Out_Pos = (SG * 4 + SU) * 28 + I);
                            declare
                               B : constant U8 := Sector_Data (SG_Base + 16 + I * 4 + SU);
                               D : constant I32 := Shift_Left_I32 (Sign_Extend_8 (B), 8 - Sh);

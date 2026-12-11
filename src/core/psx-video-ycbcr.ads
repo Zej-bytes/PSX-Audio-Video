@@ -10,7 +10,10 @@ is
       R      : out U8;
       G      : out U8;
       B      : out U8)
-     with Global => null;
+     with Global  => null,
+          Depends => (R => (Y_Val, Cr_Val),
+                      G => (Y_Val, Cb_Val, Cr_Val),
+                      B => (Y_Val, Cb_Val));
 
    --  Write a decoded 16x16 macroblock (Cr, Cb, Y0, Y1, Y2, Y3) at macroblock
    --  coordinates (MB_Col, MB_Row) into a tightly packed RGB24 frame buffer
@@ -24,10 +27,11 @@ is
       Frame_Height : Video_Height;
       Mode         : Chroma_Upsample_Mode;
       RGB_Frame    : in out Byte_Array)
-     with Global => null,
-          Pre    => RGB_Frame'First = 0
-                    and then RGB_Frame'Length >= Frame_Width * Frame_Height * 3
-                    and then MB_Col < Max_MB_Cols
-                    and then MB_Row < Max_MB_Rows;
+     with Global  => null,
+          Depends => (RGB_Frame =>+ (MB, MB_Col, MB_Row, Frame_Width, Frame_Height, Mode)),
+          Pre     => RGB_Frame'First = 0
+                     and then RGB_Frame'Length >= Frame_Width * Frame_Height * 3
+                     and then MB_Col < Max_MB_Cols
+                     and then MB_Row < Max_MB_Rows;
 
 end PSX.Video.YCbCr;

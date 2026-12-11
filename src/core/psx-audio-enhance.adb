@@ -76,6 +76,52 @@ is
       63 => (     0,    26,   -83,   235, 16377,  -226,    80,   -25),
       64 => (     0,     0,     0,     0, 16384,     0,     0,     0));
 
+   --  Precomputed 33-tap Blackman-windowed sinc anti-aliasing FIR filters (scale = 16384).
+   --  Used strictly when downsampling (Dst_Rate < Src_Rate) to suppress alias energy
+   --  above Dst_Rate / 2. Every table is symmetric (linear phase) and sums strictly to 16384.
+   subtype AA_Tap is I32 range -2500 .. 14000;
+   type AA_Tap33_Array is array (0 .. 32) of AA_Tap;
+   type AA_Tier is (AA_Hi, AA_Mid, AA_Half);
+   type AA_Table_Set is array (AA_Tier) of AA_Tap33_Array;
+
+   AA_Tables : constant AA_Table_Set :=
+     (AA_Hi =>
+        (    0,    -1,     1,     6,   -26,    51,   -53,    -9,
+           152,  -328,   407,  -215,  -371,  1320, -2404,  3272,
+         12780,
+          3272, -2404,  1320,  -371,  -215,   407,  -328,   152,
+            -9,   -53,    51,   -26,     6,     1,    -1,     0),
+      AA_Mid =>
+        (    0,     0,    -5,    -1,    29,   -10,   -85,    61,
+           187,  -211,  -330,   563,   486, -1400,  -609,  5093,
+          8848,
+          5093,  -609, -1400,   486,   563,  -330,  -211,   187,
+            61,   -85,   -10,    29,    -1,    -5,     0,     0),
+      AA_Half =>
+        (    0,    -1,    -5,     3,    28,    28,   -53,  -139,
+           -28,   290,   371,  -215, -1006,  -641,  1675,  4772,
+          6226,
+          4772,  1675,  -641, -1006,  -215,   371,   290,   -28,
+          -139,   -53,    28,    28,     3,    -5,    -1,     0));
+
+   function Select_AA_Tier
+     (Src_Rate : Sample_Rate_Hz;
+      Dst_Rate : Sample_Rate_Hz) return AA_Tier
+     with Global => null,
+          Pre    => Dst_Rate < Src_Rate,
+          Inline
+   is
+      Ratio_Pct : constant U64 := (U64 (Dst_Rate) * 100) / U64 (Src_Rate);
+   begin
+      if Ratio_Pct > 80 then
+         return AA_Hi;
+      elsif Ratio_Pct > 55 then
+         return AA_Mid;
+      else
+         return AA_Half;
+      end if;
+   end Select_AA_Tier;
+
    function Clamp_I16_From_I64 (V : I64) return I16 is
      (if V < -32768 then -32768
       elsif V > 32767 then 32767
@@ -89,6 +135,31 @@ is
      with Global => null,
           Pre    => Den > 0 and then Num > I64'First + Den and then Num < I64'Last - Den,
           Inline;
+
+   function Round_Div_I32 (Num : I32; Den : I32) return I32 is
+     (if Num >= 0 then (Num + Den / 2) / Den
+      else -(((-Num) + Den / 2) / Den))
+     with Global => null,
+          Pre    => Den > 0 and then Num > I32'First + Den and then Num < I32'Last - Den,
+          Inline;
+
+   --  Deterministic shifted 32-bit LCG producing high-pass TPDF dither in [-16383, +16383]
+   --  (Q14: 1 LSB = 16384). Discards weak low 18 bits of LCG state.
+   procedure Next_HP_TPDF_Q14
+     (Rng_State : in out U32;
+      Prev_U    : in out Dither_Uniform;
+      Dither    : out I64)
+     with Global => null,
+          Post   => Dither in -16383 .. 16383
+   is
+      Next_Rng : constant U32 := Rng_State * 1664525 + 1013904223;
+      Raw_14   : constant I32 := I32 (Shift_Right (Next_Rng, 18));
+      Cur_U    : constant Dither_Uniform := Raw_14 - 8192;
+   begin
+      Rng_State := Next_Rng;
+      Dither    := I64 (Cur_U) - I64 (Prev_U);
+      Prev_U    := Cur_U;
+   end Next_HP_TPDF_Q14;
 
    function Max_Output_Samples
      (In_Samples : Natural;
@@ -112,8 +183,9 @@ is
       Dst_Rate : Sample_Rate_Hz;
       Channels : Channel_Count) return Natural
    is
-      Est_F : constant U64 := (4 * U64 (Dst_Rate)) / U64 (Src_Rate) + 16;
-      Total : constant U64 := Est_F * U64 (Channels);
+      Tail_F : constant U64 := (if Dst_Rate < Src_Rate then 20 else 4);
+      Est_F  : constant U64 := (Tail_F * U64 (Dst_Rate)) / U64 (Src_Rate) + 16;
+      Total  : constant U64 := Est_F * U64 (Channels);
    begin
       if Total > U64 (Natural'Last) then
          return Natural'Last;
@@ -139,21 +211,32 @@ is
          DC_Prev_Out_L  => 0,
          DC_Prev_Out_R  => 0,
          Fade_In_Pos    => 0,
+         AA_Hist_L      => (others => 0),
+         AA_Hist_R      => (others => 0),
+         AA_Last_L      => 0,
+         AA_Last_R      => 0,
+         AA_Frames_Seen => 0,
          Hist_L         => (others => 0),
          Hist_R         => (others => 0),
          Last_L         => 0,
          Last_R         => 0,
          In_Frames_Seen => 0,
-         Phase_Num      => 0);
+         Phase_Num      => 0,
+         Dither_RNG_L   => 16#243F_6A88#,
+         Dither_RNG_R   => 16#85A3_08D3#,
+         Dither_Prev_L  => 0,
+         Dither_Prev_R  => 0);
    end Init_Processor;
 
    --  1-pole DC blocker: y[n] = x[n] - x[n-1] + (32600 / 32768) * y[n-1]
    procedure Step_DC_Blocker
-     (In_Sample : I16;
-      Prev_In   : in out DC_In_Sample;
-      Prev_Out  : in out DC_Out_Scaled;
-      Out_Val   : out I16)
-     with Global => null
+     (In_Sample  : I16;
+      Prev_In    : in out DC_In_Sample;
+      Prev_Out   : in out DC_Out_Scaled;
+      Dither_Q14 : I64;
+      Out_Val    : out I16)
+     with Global => null,
+          Pre    => Dither_Q14 in -16383 .. 16383
    is
       X_Val    : constant DC_In_Sample := I64 (In_Sample);
       Diff     : constant I64 := (X_Val - Prev_In) * 32768;
@@ -167,15 +250,33 @@ is
       end if;
       Prev_In  := X_Val;
       Prev_Out := Y_Scaled;
-      Out_Val  := Clamp_I16_From_I64 (Round_Div_I64 (Y_Scaled, 32768));
+      Out_Val  := Clamp_I16_From_I64 (Round_Div_I64 (Y_Scaled + Dither_Q14 * 2, 32768));
    end Step_DC_Blocker;
 
+   function Eval_AA_Filter
+     (Hist : AA_Window;
+      Tier : AA_Tier) return I16
+     with Global => null
+   is
+      Taps : constant AA_Tap33_Array := AA_Tables (Tier);
+      Acc  : I64 := 0;
+   begin
+      for K in 0 .. 32 loop
+         Acc := Acc + I64 (Hist (K)) * I64 (Taps (K));
+         pragma Loop_Invariant
+           (Acc in -(I64 (K + 1) * 536_870_912) .. (I64 (K + 1) * 536_870_912));
+      end loop;
+      return Clamp_I16_From_I64 (Round_Div_I64 (Acc, 16384));
+   end Eval_AA_Filter;
+
    function Eval_Sinc_Tap
-     (Hist      : Hist_Window;
-      Phase_Num : U64;
-      Dst_Rate  : Sample_Rate_Hz) return I16
+     (Hist       : Hist_Window;
+      Phase_Num  : U64;
+      Dst_Rate   : Sample_Rate_Hz;
+      Dither_Q14 : I64) return I16
      with Global => null,
           Pre    => Phase_Num < U64 (Dst_Rate)
+                    and then Dither_Q14 in -16383 .. 16383
    is
       Scaled : constant U64     := Phase_Num * 64;
       P0     : constant Natural := Natural (Scaled / U64 (Dst_Rate));
@@ -183,9 +284,11 @@ is
       Den    : constant I64     := I64 (Dst_Rate);
       T0     : constant Tap8_Array := Lanczos4_Table (P0);
       T1     : constant Tap8_Array := Lanczos4_Table (P0 + 1);
-      V0     : I64 := 0;
-      V1     : I64 := 0;
-      Interp : I64;
+      V0          : I64 := 0;
+      V1          : I64 := 0;
+      Diff        : I64;
+      Scaled_Diff : I64;
+      Interp      : I64;
    begin
       for K in 0 .. 7 loop
          V0 := V0 + I64 (Hist (K)) * I64 (T0 (K));
@@ -195,7 +298,12 @@ is
          pragma Loop_Invariant
            (V1 in -(I64 (K + 1) * 536_870_912) .. (I64 (K + 1) * 536_870_912));
       end loop;
-      Interp := V0 + ((V1 - V0) * Rem_P) / Den;
+      pragma Assert (V0 in -4_294_967_296 .. 4_294_967_296);
+      pragma Assert (V1 in -4_294_967_296 .. 4_294_967_296);
+      Diff := V1 - V0;
+      pragma Assert (Diff in -8_589_934_592 .. 8_589_934_592);
+      Scaled_Diff := (Diff * Rem_P) / Den;
+      Interp := V0 + Scaled_Diff + Dither_Q14;
       return Clamp_I16_From_I64 (Round_Div_I64 (Interp, 16384));
    end Eval_Sinc_Tap;
 
@@ -217,6 +325,8 @@ is
    is
       Dst_U64 : constant U64 := U64 (State.Dst_Rate);
       Src_U64 : constant U64 := U64 (State.Src_Rate);
+      D_L     : I64;
+      D_R     : I64 := 0;
    begin
       if Status /= Ok then
          return;
@@ -258,9 +368,19 @@ is
             return;
          end if;
 
-         Out_PCM (Out_Count) := Eval_Sinc_Tap (State.Hist_L, State.Phase_Num, State.Dst_Rate);
+         if State.Opts.Dither then
+            Next_HP_TPDF_Q14 (State.Dither_RNG_L, State.Dither_Prev_L, D_L);
+            if State.Channels = 2 then
+               Next_HP_TPDF_Q14 (State.Dither_RNG_R, State.Dither_Prev_R, D_R);
+            end if;
+         else
+            D_L := 0;
+            D_R := 0;
+         end if;
+
+         Out_PCM (Out_Count) := Eval_Sinc_Tap (State.Hist_L, State.Phase_Num, State.Dst_Rate, D_L);
          if State.Channels = 2 then
-            Out_PCM (Out_Count + 1) := Eval_Sinc_Tap (State.Hist_R, State.Phase_Num, State.Dst_Rate);
+            Out_PCM (Out_Count + 1) := Eval_Sinc_Tap (State.Hist_R, State.Phase_Num, State.Dst_Rate, D_R);
          end if;
          Out_Count       := Out_Count + State.Channels;
          State.Phase_Num := State.Phase_Num + Src_U64;
@@ -268,6 +388,68 @@ is
 
       State.Phase_Num := State.Phase_Num - Dst_U64;
    end Feed_Resampler_Frame;
+
+   --  Feed one frame through the 33-tap anti-aliasing pre-filter (only when downsampling)
+   --  before forwarding the band-limited sample into Feed_Resampler_Frame.
+   procedure Feed_Downsample_Frame
+     (State     : in out Audio_Processor_State;
+      S_L       : I16;
+      S_R       : I16;
+      Out_PCM   : in out I16_Array;
+      Out_Count : in out Natural;
+      Status    : in out Status_Code)
+     with Global => null,
+          Pre    => Out_PCM'First = 0
+                    and then Out_Count <= Out_PCM'Length
+                    and then State.Dst_Rate < State.Src_Rate,
+          Post   => Out_Count <= Out_PCM'Length
+                    and then State.Opts = State.Opts'Old
+                    and then State.Channels = State.Channels'Old
+                    and then State.Src_Rate = State.Src_Rate'Old
+                    and then State.Dst_Rate = State.Dst_Rate'Old
+   is
+      Tier : constant AA_Tier := Select_AA_Tier (State.Src_Rate, State.Dst_Rate);
+      F_L  : I16;
+      F_R  : I16 := 0;
+   begin
+      if Status /= Ok then
+         return;
+      end if;
+
+      State.AA_Last_L := S_L;
+      State.AA_Last_R := S_R;
+
+      if State.AA_Frames_Seen = 0 then
+         for K in 0 .. 16 loop
+            State.AA_Hist_L (K) := S_L;
+            State.AA_Hist_R (K) := S_R;
+         end loop;
+         State.AA_Frames_Seen := 1;
+         return;
+      elsif State.AA_Frames_Seen < 16 then
+         State.AA_Hist_L (16 + State.AA_Frames_Seen) := S_L;
+         State.AA_Hist_R (16 + State.AA_Frames_Seen) := S_R;
+         State.AA_Frames_Seen := State.AA_Frames_Seen + 1;
+         return;
+      elsif State.AA_Frames_Seen = 16 then
+         State.AA_Hist_L (32) := S_L;
+         State.AA_Hist_R (32) := S_R;
+         State.AA_Frames_Seen := 17;
+      else
+         for K in 0 .. 31 loop
+            State.AA_Hist_L (K) := State.AA_Hist_L (K + 1);
+            State.AA_Hist_R (K) := State.AA_Hist_R (K + 1);
+         end loop;
+         State.AA_Hist_L (32) := S_L;
+         State.AA_Hist_R (32) := S_R;
+      end if;
+
+      F_L := Eval_AA_Filter (State.AA_Hist_L, Tier);
+      if State.Channels = 2 then
+         F_R := Eval_AA_Filter (State.AA_Hist_R, Tier);
+      end if;
+      Feed_Resampler_Frame (State, F_L, F_R, Out_PCM, Out_Count, Status);
+   end Feed_Downsample_Frame;
 
    procedure Process_Chunk
      (State       : in out Audio_Processor_State;
@@ -280,7 +462,10 @@ is
       Ch        : constant Channel_Count := State.Channels;
       Frames    : constant Natural       := In_Count / Ch;
       Need_Res  : constant Boolean       := State.Dst_Rate /= State.Src_Rate;
+      Down_Res  : constant Boolean       := State.Dst_Rate < State.Src_Rate;
       S_L, S_R  : I16;
+      D_L       : I64;
+      D_R       : I64 := 0;
    begin
       Out_PCM   := (others => 0);
       Out_Count := 0;
@@ -290,6 +475,7 @@ is
          pragma Loop_Invariant (Out_Count <= Out_PCM'Length);
          pragma Loop_Invariant (State.Channels = Ch);
          pragma Loop_Invariant ((State.Dst_Rate /= State.Src_Rate) = Need_Res);
+         pragma Loop_Invariant ((State.Dst_Rate < State.Src_Rate) = Down_Res);
          declare
             Idx : constant Natural := F * Ch;
          begin
@@ -298,18 +484,29 @@ is
          end;
 
          if State.Opts.DC_Remove then
-            Step_DC_Blocker (S_L, State.DC_Prev_In_L, State.DC_Prev_Out_L, S_L);
+            if State.Opts.Dither and then not Need_Res then
+               Next_HP_TPDF_Q14 (State.Dither_RNG_L, State.Dither_Prev_L, D_L);
+               if Ch = 2 then
+                  Next_HP_TPDF_Q14 (State.Dither_RNG_R, State.Dither_Prev_R, D_R);
+               end if;
+            else
+               D_L := 0;
+               D_R := 0;
+            end if;
+
+            Step_DC_Blocker (S_L, State.DC_Prev_In_L, State.DC_Prev_Out_L, D_L, S_L);
             if Ch = 2 then
-               Step_DC_Blocker (S_R, State.DC_Prev_In_R, State.DC_Prev_Out_R, S_R);
+               Step_DC_Blocker (S_R, State.DC_Prev_In_R, State.DC_Prev_Out_R, D_R, S_R);
             end if;
 
             if State.Fade_In_Pos < Fade_Frame_Count then
                declare
                   Gain : constant I32 := I32 (State.Fade_In_Pos);
+                  Den  : constant I32 := I32 (Fade_Frame_Count);
                begin
-                  S_L := I16 ((I32 (S_L) * Gain) / I32 (Fade_Frame_Count));
+                  S_L := Clamp_I16 (Round_Div_I32 (I32 (S_L) * Gain, Den));
                   if Ch = 2 then
-                     S_R := I16 ((I32 (S_R) * Gain) / I32 (Fade_Frame_Count));
+                     S_R := Clamp_I16 (Round_Div_I32 (I32 (S_R) * Gain, Den));
                   end if;
                end;
                State.Fade_In_Pos := State.Fade_In_Pos + 1;
@@ -326,6 +523,11 @@ is
                Out_PCM (Out_Count + 1) := S_R;
             end if;
             Out_Count := Out_Count + Ch;
+         elsif Down_Res then
+            Feed_Downsample_Frame (State, S_L, S_R, Out_PCM, Out_Count, Status);
+            if Status /= Ok then
+               return;
+            end if;
          else
             Feed_Resampler_Frame (State, S_L, S_R, Out_PCM, Out_Count, Status);
             if Status /= Ok then
@@ -341,25 +543,49 @@ is
       Out_Count : out Natural;
       Status    : out Status_Code)
    is
-      Tail_L : constant I16 := State.Last_L;
-      Tail_R : constant I16 := State.Last_R;
+      AA_Tail_L : constant I16 := State.AA_Last_L;
+      AA_Tail_R : constant I16 := State.AA_Last_R;
    begin
       Out_PCM   := (others => 0);
       Out_Count := 0;
       Status    := Ok;
 
-      if State.Dst_Rate = State.Src_Rate or else State.In_Frames_Seen = 0 then
+      if State.Dst_Rate = State.Src_Rate then
          return;
       end if;
 
-      --  Feed 4 tail frames to drain the 4-frame lookahead latency cleanly.
-      for K in 1 .. 4 loop
-         pragma Loop_Invariant (Out_Count <= Out_PCM'Length);
-         Feed_Resampler_Frame (State, Tail_L, Tail_R, Out_PCM, Out_Count, Status);
-         if Status /= Ok then
+      if State.Dst_Rate < State.Src_Rate then
+         if State.AA_Frames_Seen = 0 then
             return;
          end if;
-      end loop;
+         --  Drain the 16-frame symmetric AA pre-filter lookahead into the resampler
+         for K in 1 .. 16 loop
+            pragma Loop_Invariant (Out_Count <= Out_PCM'Length);
+            pragma Loop_Invariant (State.Dst_Rate < State.Src_Rate);
+            Feed_Downsample_Frame (State, AA_Tail_L, AA_Tail_R, Out_PCM, Out_Count, Status);
+            if Status /= Ok then
+               return;
+            end if;
+         end loop;
+      end if;
+
+      if State.In_Frames_Seen = 0 then
+         return;
+      end if;
+
+      declare
+         Tail_L : constant I16 := State.Last_L;
+         Tail_R : constant I16 := State.Last_R;
+      begin
+         --  Feed 4 tail frames to drain the 4-frame Lanczos lookahead latency cleanly.
+         for K in 1 .. 4 loop
+            pragma Loop_Invariant (Out_Count <= Out_PCM'Length);
+            Feed_Resampler_Frame (State, Tail_L, Tail_R, Out_PCM, Out_Count, Status);
+            if Status /= Ok then
+               return;
+            end if;
+         end loop;
+      end;
    end Flush_Processor;
 
    procedure Apply_Fade_Out
@@ -382,9 +608,9 @@ is
             Den       : constant I32     := I32 (Fade_N);
             Base      : constant Natural := Frame_Idx * Channels;
          begin
-            PCM (Base) := I16 ((I32 (PCM (Base)) * Rem_Gain) / Den);
+            PCM (Base) := Clamp_I16 (Round_Div_I32 (I32 (PCM (Base)) * Rem_Gain, Den));
             if Channels = 2 then
-               PCM (Base + 1) := I16 ((I32 (PCM (Base + 1)) * Rem_Gain) / Den);
+               PCM (Base + 1) := Clamp_I16 (Round_Div_I32 (I32 (PCM (Base + 1)) * Rem_Gain, Den));
             end if;
          end;
       end loop;

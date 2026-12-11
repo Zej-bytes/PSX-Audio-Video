@@ -73,6 +73,9 @@ is
       end if;
 
       while Pos < Limit loop
+         pragma Loop_Invariant (Count <= Entries'Length);
+         pragma Loop_Invariant (Pos <= Limit);
+         pragma Loop_Variant (Increases => Pos);
          Rec_Len := Natural (Sector_Data (Pos));
          if Rec_Len = 0 then
             exit;
@@ -130,6 +133,9 @@ is
 
                   Entries (Count) := Ent;
                   Count := Count + 1;
+               else
+                  Status := Buffer_Too_Small;
+                  return;
                end if;
             end if;
          end if;

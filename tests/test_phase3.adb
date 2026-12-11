@@ -39,8 +39,17 @@ package body Test_Phase3 is
       Assert (PCM (0) = 4, "L sample 0 expected 4");
       Assert (PCM (1) = -4, "R sample 0 expected -4");
       Assert (PCM (2) = 8, "L sample 1 expected 8");
-      --  R sample 1 = 0 + ((-4 * 60 + 32) / 64) = (-208) / 64 = -3
-      Assert (PCM (3) = -3, "R sample 1 IIR decay mismatch");
+      --  R sample 1 = 0 + ((-4 * 60 + 32) >> 6) = floor(-208 / 64) = -4
+      Assert (PCM (3) = -4, "R sample 1 hardware IIR decay mismatch");
+      --  Verify negative predictor arithmetic shift on larger magnitude (-100 * 60 / 64 = -93.75 -> -94)
+      declare
+         Neg_St  : PSX.Audio.ADPCM_Channel_State := (Old => -100, Older => 0);
+         Neg_Out : I16;
+      begin
+         PSX.Audio.Step_ADPCM_Filter (0, 1, Neg_St, Neg_Out);
+         Assert (Neg_Out = -94,
+                 "Negative ADPCM predictor must floor-shift to -94, got" & I16'Image (Neg_Out));
+      end;
    end Test_XA_4Bit_Stereo;
 
    procedure Test_XA_8Bit_Mono (T : in out Fixture) is

@@ -10,7 +10,7 @@ is
       Status       : out Status_Code)
    is
       Avail     : constant Natural := Data'Length - Start_Offset;
-      Pos       : Natural := Start_Offset;
+      Rel       : Natural;
       Magic     : U32;
       Flags     : U32;
       BPP_Bits  : U32;
@@ -34,13 +34,13 @@ is
          return;
       end if;
 
-      Magic := PSX.Endian.Read_U32_LE (Data, Pos);
+      Magic := PSX.Endian.Read_U32_LE (Data, Start_Offset);
       if Magic /= TIM_Magic then
          Status := Invalid_Header;
          return;
       end if;
 
-      Flags := PSX.Endian.Read_U32_LE (Data, Pos + 4);
+      Flags := PSX.Endian.Read_U32_LE (Data, Start_Offset + 4);
       --  Bits 4..31 must be zero in valid PSX TIM files
       if (Flags and 16#FFFF_FFF0#) /= 0 then
          Status := Invalid_Header;
@@ -60,21 +60,21 @@ is
       end case;
 
       --  4bpp and 8bpp require a CLUT in standard TIM; direct modes shouldn't require one
-      Pos := Pos + 8;
+      Rel := 8;
 
       Info.BPP      := BPP;
       Info.Has_CLUT := Has_CLUT;
 
       if Has_CLUT then
-         if Data'Length - Pos < 12 then
+         if Avail - Rel < 12 then
             Status := Truncated_Input;
             return;
          end if;
-         Clut_Bnum        := PSX.Endian.Read_U32_LE (Data, Pos);
-         Info.CLUT_VRAM_X := PSX.Endian.Read_U16_LE (Data, Pos + 4);
-         Info.CLUT_VRAM_Y := PSX.Endian.Read_U16_LE (Data, Pos + 6);
-         Clut_W           := PSX.Endian.Read_U16_LE (Data, Pos + 8);
-         Clut_H           := PSX.Endian.Read_U16_LE (Data, Pos + 10);
+         Clut_Bnum        := PSX.Endian.Read_U32_LE (Data, Start_Offset + Rel);
+         Info.CLUT_VRAM_X := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 4);
+         Info.CLUT_VRAM_Y := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 6);
+         Clut_W           := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 8);
+         Clut_H           := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 10);
 
          if Clut_Bnum < 12 or else Clut_W = 0 or else Clut_H = 0 then
             Status := Invalid_Format;
@@ -83,30 +83,38 @@ is
 
          Clut_Exp := U64 (Clut_W) * U64 (Clut_H) * 2;
          if Clut_Exp + 12 /= U64 (Clut_Bnum)
-           or else Clut_Bnum > U32 (Data'Length - Pos)
            or else Clut_Exp > U64 (Natural'Last)
          then
             Status := Invalid_Format;
             return;
          end if;
 
-         Info.CLUT_Width       := Natural (Clut_W);
-         Info.CLUT_Height      := Natural (Clut_H);
-         Info.CLUT_Data_Offset := Pos + 12;
-         Info.CLUT_Data_Size   := Natural (Clut_Exp);
-         Pos                   := Pos + Natural (Clut_Bnum);
+         declare
+            Clut_Sz : constant Natural := Natural (Clut_Exp);
+         begin
+            if Clut_Sz > (Avail - Rel) - 12 then
+               Status := Invalid_Format;
+               return;
+            end if;
+
+            Info.CLUT_Width       := Natural (Clut_W);
+            Info.CLUT_Height      := Natural (Clut_H);
+            Info.CLUT_Data_Offset := Start_Offset + Rel + 12;
+            Info.CLUT_Data_Size   := Clut_Sz;
+            Rel                   := Rel + 12 + Clut_Sz;
+         end;
       end if;
 
-      if Data'Length - Pos < 12 then
+      if Avail - Rel < 12 then
          Status := Truncated_Input;
          return;
       end if;
 
-      Img_Bnum        := PSX.Endian.Read_U32_LE (Data, Pos);
-      Info.Img_VRAM_X := PSX.Endian.Read_U16_LE (Data, Pos + 4);
-      Info.Img_VRAM_Y := PSX.Endian.Read_U16_LE (Data, Pos + 6);
-      Img_W_HW        := PSX.Endian.Read_U16_LE (Data, Pos + 8);
-      Img_H           := PSX.Endian.Read_U16_LE (Data, Pos + 10);
+      Img_Bnum        := PSX.Endian.Read_U32_LE (Data, Start_Offset + Rel);
+      Info.Img_VRAM_X := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 4);
+      Info.Img_VRAM_Y := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 6);
+      Img_W_HW        := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 8);
+      Img_H           := PSX.Endian.Read_U16_LE (Data, Start_Offset + Rel + 10);
 
       if Img_Bnum < 12 or else Img_W_HW = 0 or else Img_H = 0 then
          Status := Invalid_Format;
@@ -151,20 +159,28 @@ is
 
       Img_Exp := U64 (Img_W_HW) * U64 (Img_H) * 2;
       if Img_Exp + 12 /= U64 (Img_Bnum)
-        or else Img_Bnum > U32 (Data'Length - Pos)
         or else Img_Exp > U64 (Natural'Last)
       then
          Status := Invalid_Format;
          return;
       end if;
 
-      Info.Img_Raw_W       := Natural (Img_W_HW);
-      Info.Width           := Pix_W;
-      Info.Height          := Natural (Img_H);
-      Info.Img_Data_Offset := Pos + 12;
-      Info.Img_Data_Size   := Natural (Img_Exp);
-      Info.Total_Size      := (Pos + Natural (Img_Bnum)) - Start_Offset;
-      Status               := Ok;
+      declare
+         Img_Sz : constant Natural := Natural (Img_Exp);
+      begin
+         if Img_Sz > (Avail - Rel) - 12 then
+            Status := Invalid_Format;
+            return;
+         end if;
+
+         Info.Img_Raw_W       := Natural (Img_W_HW);
+         Info.Width           := Pix_W;
+         Info.Height          := Natural (Img_H);
+         Info.Img_Data_Offset := Start_Offset + Rel + 12;
+         Info.Img_Data_Size   := Img_Sz;
+         Info.Total_Size      := Rel + 12 + Img_Sz;
+         Status               := Ok;
+      end;
    end Parse_Header;
 
    procedure Parse_Header_Prefix
@@ -413,88 +429,115 @@ is
          return;
       end if;
       Row_Bytes := Info.Img_Raw_W * 2;
-      if U64 (Row_Bytes) * U64 (Info.Height) > U64 (Info.Img_Data_Size) then
+      if Row_Bytes * Info.Height > Info.Img_Data_Size then
          Status := Truncated_Input;
          return;
       end if;
 
+      pragma Assert (Total_Pixels <= Pixels'Length / 4);
+      pragma Assert (Total_Pixels >= 1);
+
       case Info.BPP is
          when BPP_4_CLUT =>
             for Y in 0 .. Info.Height - 1 loop
-               for X_Byte in 0 .. Row_Bytes - 1 loop
-                  declare
-                     Src_Off : constant Natural :=
-                       Info.Img_Data_Offset + Y * Row_Bytes + X_Byte;
-                     B       : constant U8 := Data (Src_Off);
-                     Lo_Nib  : constant Natural := Natural (B and 16#0F#);
-                     Hi_Nib  : constant Natural := Natural (Shift_Right (B, 4));
-                     Px_X    : constant Natural := X_Byte * 2;
-                  begin
-                     if Px_X < Info.Width then
-                        Write_Pixel
-                          (Pixels, Y * Info.Width + Px_X,
-                           Lookup_CLUT (Data, Info, Palette_Index, Lo_Nib, Mode));
-                     end if;
-                     if Px_X + 1 < Info.Width then
-                        Write_Pixel
-                          (Pixels, Y * Info.Width + Px_X + 1,
-                           Lookup_CLUT (Data, Info, Palette_Index, Hi_Nib, Mode));
-                     end if;
-                  end;
-               end loop;
+               declare
+                  Src_Row : constant Natural := Info.Img_Data_Offset + Y * Row_Bytes;
+                  Pix_Row : constant Natural := Y * Info.Width;
+               begin
+                  pragma Assert (Y * Row_Bytes <= Info.Img_Data_Size - Row_Bytes);
+                  pragma Assert (Pix_Row <= Total_Pixels - Info.Width);
+                  for X_Byte in 0 .. Row_Bytes - 1 loop
+                     declare
+                        Src_Off : constant Natural := Src_Row + X_Byte;
+                        B       : constant U8 := Data (Src_Off);
+                        Lo_Nib  : constant Natural := Natural (B and 16#0F#);
+                        Hi_Nib  : constant Natural := Natural (Shift_Right (B, 4));
+                        Px_X    : constant Natural := X_Byte * 2;
+                     begin
+                        if Px_X < Info.Width then
+                           Write_Pixel
+                             (Pixels, Pix_Row + Px_X,
+                              Lookup_CLUT (Data, Info, Palette_Index, Lo_Nib, Mode));
+                        end if;
+                        if Px_X + 1 < Info.Width then
+                           Write_Pixel
+                             (Pixels, Pix_Row + Px_X + 1,
+                              Lookup_CLUT (Data, Info, Palette_Index, Hi_Nib, Mode));
+                        end if;
+                     end;
+                  end loop;
+               end;
             end loop;
 
          when BPP_8_CLUT =>
             for Y in 0 .. Info.Height - 1 loop
-               for X in 0 .. Info.Width - 1 loop
-                  if X < Row_Bytes then
-                     declare
-                        Src_Off : constant Natural :=
-                          Info.Img_Data_Offset + Y * Row_Bytes + X;
-                        Idx     : constant Natural := Natural (Data (Src_Off));
-                     begin
-                        Write_Pixel
-                          (Pixels, Y * Info.Width + X,
-                           Lookup_CLUT (Data, Info, Palette_Index, Idx, Mode));
-                     end;
-                  end if;
-               end loop;
+               declare
+                  Src_Row : constant Natural := Info.Img_Data_Offset + Y * Row_Bytes;
+                  Pix_Row : constant Natural := Y * Info.Width;
+               begin
+                  pragma Assert (Y * Row_Bytes <= Info.Img_Data_Size - Row_Bytes);
+                  pragma Assert (Pix_Row <= Total_Pixels - Info.Width);
+                  for X in 0 .. Info.Width - 1 loop
+                     if X < Row_Bytes then
+                        declare
+                           Src_Off : constant Natural := Src_Row + X;
+                           Idx     : constant Natural := Natural (Data (Src_Off));
+                        begin
+                           Write_Pixel
+                             (Pixels, Pix_Row + X,
+                              Lookup_CLUT (Data, Info, Palette_Index, Idx, Mode));
+                        end;
+                     end if;
+                  end loop;
+               end;
             end loop;
 
          when BPP_15_Direct =>
             for Y in 0 .. Info.Height - 1 loop
-               for X in 0 .. Info.Width - 1 loop
-                  if X * 2 + 1 < Row_Bytes then
-                     declare
-                        Src_Off : constant Natural :=
-                          Info.Img_Data_Offset + Y * Row_Bytes + X * 2;
-                        Raw_Col : constant U16 := PSX.Endian.Read_U16_LE (Data, Src_Off);
-                     begin
-                        Write_Pixel
-                          (Pixels, Y * Info.Width + X,
-                           Decode_PSX_Color_16 (Raw_Col, Mode));
-                     end;
-                  end if;
-               end loop;
+               declare
+                  Src_Row : constant Natural := Info.Img_Data_Offset + Y * Row_Bytes;
+                  Pix_Row : constant Natural := Y * Info.Width;
+               begin
+                  pragma Assert (Y * Row_Bytes <= Info.Img_Data_Size - Row_Bytes);
+                  pragma Assert (Pix_Row <= Total_Pixels - Info.Width);
+                  for X in 0 .. Info.Width - 1 loop
+                     if X * 2 + 1 < Row_Bytes then
+                        declare
+                           Src_Off : constant Natural := Src_Row + X * 2;
+                           Raw_Col : constant U16 := PSX.Endian.Read_U16_LE (Data, Src_Off);
+                        begin
+                           Write_Pixel
+                             (Pixels, Pix_Row + X,
+                              Decode_PSX_Color_16 (Raw_Col, Mode));
+                        end;
+                     end if;
+                  end loop;
+               end;
             end loop;
 
          when BPP_24_Direct =>
             for Y in 0 .. Info.Height - 1 loop
-               for X in 0 .. Info.Width - 1 loop
-                  if X * 3 + 2 < Row_Bytes then
-                     declare
-                        Src_Off : constant Natural :=
-                          Info.Img_Data_Offset + Y * Row_Bytes + X * 3;
-                        P : constant RGBA_Pixel :=
-                          (R => Data (Src_Off),
-                           G => Data (Src_Off + 1),
-                           B => Data (Src_Off + 2),
-                           A => 255);
-                     begin
-                        Write_Pixel (Pixels, Y * Info.Width + X, P);
-                     end;
-                  end if;
-               end loop;
+               declare
+                  Src_Row : constant Natural := Info.Img_Data_Offset + Y * Row_Bytes;
+                  Pix_Row : constant Natural := Y * Info.Width;
+               begin
+                  pragma Assert (Y * Row_Bytes <= Info.Img_Data_Size - Row_Bytes);
+                  pragma Assert (Pix_Row <= Total_Pixels - Info.Width);
+                  for X in 0 .. Info.Width - 1 loop
+                     if X * 3 + 2 < Row_Bytes then
+                        declare
+                           Src_Off : constant Natural := Src_Row + X * 3;
+                           P : constant RGBA_Pixel :=
+                             (R => Data (Src_Off),
+                              G => Data (Src_Off + 1),
+                              B => Data (Src_Off + 2),
+                              A => 255);
+                        begin
+                           Write_Pixel (Pixels, Pix_Row + X, P);
+                        end;
+                     end if;
+                  end loop;
+               end;
             end loop;
       end case;
 

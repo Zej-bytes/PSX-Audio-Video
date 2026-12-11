@@ -1,10 +1,12 @@
 with Ada.Characters.Handling;
-with Ada.Strings; use Ada.Strings;
-with Ada.Strings.Fixed; use Ada.Strings.Fixed;
+with Ada.Strings;
+with Ada.Strings.Fixed;
+with Ada.Unchecked_Deallocation;
 with PSX.Video.Variants;
 
 package body PSX.App.Catalog_Filter is
 
+   package SF renames Ada.Strings.Fixed;
    use type PSX.Index.Item_Kind;
 
    function Filter_Label (F : File_Type_Filter) return String is
@@ -55,21 +57,21 @@ package body PSX.App.Catalog_Filter is
       case It.Kind is
          when PSX.Index.Kind_ISO_File =>
             return "[ISO] " & Name & " (LBA "
-              & Trim (Sector_Index'Image (It.Start_Sector), Both) & ")";
+              & SF.Trim (Sector_Index'Image (It.Start_Sector), Ada.Strings.Both) & ")";
          when PSX.Index.Kind_Video_STR =>
             return Indent & "[VID:" & PSX.Video.Variants.Variant_Short_Name (It.Variant) & "] "
-              & Trim (Natural'Image (It.Width), Both) & "x"
-              & Trim (Natural'Image (It.Height), Both)
-              & " (" & Trim (Natural'Image (It.Frame_Count), Both) & "f)";
+              & SF.Trim (Natural'Image (It.Width), Ada.Strings.Both) & "x"
+              & SF.Trim (Natural'Image (It.Height), Ada.Strings.Both)
+              & " (" & SF.Trim (Natural'Image (It.Frame_Count), Ada.Strings.Both) & "f)";
          when PSX.Index.Kind_Audio_XA =>
-            return Indent & "[XA] " & Trim (Natural'Image (It.Sample_Rate), Both) & "Hz "
-              & Trim (Natural'Image (It.Channels), Both) & "ch (F"
-              & Trim (U8'Image (It.XA_File_Number), Both) & "/C"
-              & Trim (U8'Image (It.XA_Channel), Both) & ")";
+            return Indent & "[XA] " & SF.Trim (Natural'Image (It.Sample_Rate), Ada.Strings.Both) & "Hz "
+              & SF.Trim (Natural'Image (It.Channels), Ada.Strings.Both) & "ch (F"
+              & SF.Trim (U8'Image (It.XA_File_Number), Ada.Strings.Both) & "/C"
+              & SF.Trim (U8'Image (It.XA_Channel), Ada.Strings.Both) & ")";
          when PSX.Index.Kind_Image_TIM =>
-            return Indent & "[TIM] " & Trim (Natural'Image (It.Width), Both) & "x"
-              & Trim (Natural'Image (It.Height), Both)
-              & " (" & Trim (Positive'Image (It.TIM_Palettes), Both) & " pal)";
+            return Indent & "[TIM] " & SF.Trim (Natural'Image (It.Width), Ada.Strings.Both) & "x"
+              & SF.Trim (Natural'Image (It.Height), Ada.Strings.Both)
+              & " (" & SF.Trim (Positive'Image (It.TIM_Palettes), Ada.Strings.Both) & " pal)";
          when PSX.Index.Kind_Audio_CDDA =>
             return "[CDDA] " & Name & " (44100Hz 2ch PCM)";
          when PSX.Index.Kind_Audio_SPU =>
@@ -138,8 +140,8 @@ package body PSX.App.Catalog_Filter is
       Exclude_Query : String := "")
    is
       Count       : constant Natural := Natural (Catalog.Items.Length);
-      Trimmed_Q   : constant String  := Trim (Search_Query, Both);
-      Trimmed_Ex  : constant String  := Trim (Exclude_Query, Both);
+      Trimmed_Q   : constant String  := SF.Trim (Search_Query, Ada.Strings.Both);
+      Trimmed_Ex  : constant String  := SF.Trim (Exclude_Query, Ada.Strings.Both);
       Has_Query   : constant Boolean := Trimmed_Q'Length > 0;
       Has_Exclude : constant Boolean := Trimmed_Ex'Length > 0;
       Max_Item_ID : Natural := 0;
@@ -171,7 +173,11 @@ package body PSX.App.Catalog_Filter is
       end loop;
 
       declare
-         ID_To_Idx : array (0 .. Max_Item_ID) of Integer := (others => -1);
+         type Idx_Map_Array is array (Natural range <>) of Integer;
+         type Idx_Map_Access is access Idx_Map_Array;
+         procedure Free_Idx_Map is new Ada.Unchecked_Deallocation (Idx_Map_Array, Idx_Map_Access);
+
+         ID_To_Idx : Idx_Map_Access := new Idx_Map_Array (0 .. Max_Item_ID);
 
          function Parent_Display_Name (Parent_ID : Integer) return String is
          begin
@@ -190,6 +196,7 @@ package body PSX.App.Catalog_Filter is
             return "";
          end Parent_Display_Name;
       begin
+         ID_To_Idx.all := (others => -1);
          for I in 0 .. Count - 1 loop
             declare
                Item_ID : constant Natural := Catalog.Items.Element (I).ID;
@@ -209,7 +216,7 @@ package body PSX.App.Catalog_Filter is
                      Haystack : constant String :=
                        Format_List_Entry (It) & " "
                        & PSX.IO.Index_File.Item_Display_Name (It) & " #"
-                       & Trim (Natural'Image (It.ID), Both) & " "
+                       & SF.Trim (Natural'Image (It.ID), Ada.Strings.Both) & " "
                        & Parent_Display_Name (It.Parent_ID);
                   begin
                      if (not Has_Query or else Matches_Query (Haystack, Trimmed_Q))
@@ -221,6 +228,11 @@ package body PSX.App.Catalog_Filter is
                end if;
             end;
          end loop;
+         Free_Idx_Map (ID_To_Idx);
+      exception
+         when others =>
+            Free_Idx_Map (ID_To_Idx);
+            raise;
       end;
    end Filter_Catalog;
 

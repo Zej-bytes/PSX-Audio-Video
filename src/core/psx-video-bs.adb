@@ -234,11 +234,19 @@ is
                --  Count consecutive 1s starting after "11" -> 110=4, 1110=5, ..., 1111110=8
                Size := 4;
                loop
+                  pragma Loop_Invariant (Size in 4 .. 8);
+                  pragma Loop_Invariant (R.Byte_Pos <= Data'Length and then R.Bit_Cnt <= 64);
+                  pragma Loop_Variant (Increases => Size);
                   PSX.Bitstream.Read_Bits (R, Data, 1, Bit, Status);
                   if Status /= Ok then
                      return;
                   end if;
-                  exit when Bit = 0 or else Size >= 10;
+                  exit when Bit = 0;
+                  if Size = 8 then
+                     Delta_Val := 0;
+                     Status    := Corrupt_Bitstream;
+                     return;
+                  end if;
                   Size := Size + 1;
                end loop;
             end if;
@@ -265,11 +273,19 @@ is
             else
                Size := 3;
                loop
+                  pragma Loop_Invariant (Size in 3 .. 8);
+                  pragma Loop_Invariant (R.Byte_Pos <= Data'Length and then R.Bit_Cnt <= 64);
+                  pragma Loop_Variant (Increases => Size);
                   PSX.Bitstream.Read_Bits (R, Data, 1, Bit, Status);
                   if Status /= Ok then
                      return;
                   end if;
-                  exit when Bit = 0 or else Size >= 10;
+                  exit when Bit = 0;
+                  if Size = 8 then
+                     Delta_Val := 0;
+                     Status    := Corrupt_Bitstream;
+                     return;
+                  end if;
                   Size := Size + 1;
                end loop;
             end if;
@@ -282,13 +298,14 @@ is
          return;
       end if;
 
+      pragma Assert (Size in 1 .. 8);
       PSX.Bitstream.Read_Bits (R, Data, Size, Raw, Status);
       if Status /= Ok then
          return;
       end if;
 
-      Half := Shift_Left (U32'(1), Size - 1);
-      Full := Shift_Left (U32'(1), Size) - 1;
+      Half := U32 (2 ** (Size - 1));
+      Full := U32 (2 ** Size - 1);
       if Raw < Half then
          Delta_Val := I32 (Raw) - I32 (Full);
       else
@@ -343,12 +360,8 @@ is
          else
             DC_Val := 0;
          end if;
-         while DC_Val > 511 loop
-            DC_Val := DC_Val - 1024;
-         end loop;
-         while DC_Val < -512 loop
-            DC_Val := DC_Val + 1024;
-         end loop;
+         pragma Assert (DC_Val in -1532 .. 1531);
+         DC_Val := ((DC_Val + 512) mod 1024) - 512;
          Prev_DC := DC_Val;
       else
          PSX.Bitstream.Read_Signed_Bits (R, Data, 10, DC_Val, Status);
@@ -360,6 +373,8 @@ is
 
       --  2. Read AC (run, level) VLC codes until EOB ("10")
       for AC_Step in 1 .. 65 loop
+         pragma Loop_Invariant (K <= 64);
+         pragma Loop_Invariant (R.Byte_Pos <= Data'Length and then R.Bit_Cnt <= 64);
          PSX.Bitstream.Refill (R, Data, 32);
          Avail := R.Bit_Cnt;
          if Avail < 2 then
@@ -379,6 +394,7 @@ is
          end if;
 
          --  Check ESCAPE = "000001" (6 bits)
+         Matched := False;
          if Avail >= 6 then
             PSX.Bitstream.Peek_Bits (R, Data, 6, Peek16, Tmp_St);
             if Tmp_St = Ok and then Peek16 = 2#000001# then
@@ -395,60 +411,69 @@ is
                   return;
                end if;
                if K <= 63 then
-                  K := K + 1 + Natural (Raw_Run);
-                  if K <= 63 then
-                     Coeffs (K) := Esc_Lvl;
+                  if Natural (Raw_Run) <= 63 - K then
+                     K := K + 1 + Natural (Raw_Run);
+                     if K <= 63 then
+                        Coeffs (K) := Esc_Lvl;
+                     end if;
+                  else
+                     K := 64;
                   end if;
                end if;
-               goto Continue_Loop;
+               Matched := True;
             end if;
          end if;
-
-         --  Search AC VLC table
-         Matched := False;
-         Run_Val := 0;
-         Lvl_Val := 0;
-
-         for Idx in AC_VLC_Table'Range loop
-            declare
-               E : VLC_Entry renames AC_VLC_Table (Idx);
-            begin
-               if Avail >= E.Bits + 1 then
-                  PSX.Bitstream.Peek_Bits (R, Data, E.Bits, Peek16, Tmp_St);
-                  if Tmp_St = Ok and then Peek16 = E.Code then
-                     PSX.Bitstream.Skip_Bits (R, Data, E.Bits, Status);
-                     if Status /= Ok then
-                        return;
-                     end if;
-                     PSX.Bitstream.Read_Bits (R, Data, 1, Sign_B, Status);
-                     if Status /= Ok then
-                        return;
-                     end if;
-                     Run_Val := E.Run;
-                     Lvl_Val := (if Sign_B = 1 then -E.Level else E.Level);
-                     Matched := True;
-                     exit;
-                  end if;
-               end if;
-            end;
-         end loop;
 
          if not Matched then
-            Status := Corrupt_Bitstream;
-            return;
-         end if;
+            --  Search AC VLC table
+            Run_Val := 0;
+            Lvl_Val := 0;
 
-         if K <= 63 then
-            K := K + 1 + Run_Val;
+            for Idx in AC_VLC_Table'Range loop
+               pragma Loop_Invariant (R.Byte_Pos <= Data'Length and then R.Bit_Cnt <= 64);
+               declare
+                  E : VLC_Entry renames AC_VLC_Table (Idx);
+               begin
+                  if Avail >= E.Bits + 1 then
+                     PSX.Bitstream.Peek_Bits (R, Data, E.Bits, Peek16, Tmp_St);
+                     if Tmp_St = Ok and then Peek16 = E.Code then
+                        PSX.Bitstream.Skip_Bits (R, Data, E.Bits, Status);
+                        if Status /= Ok then
+                           return;
+                        end if;
+                        PSX.Bitstream.Read_Bits (R, Data, 1, Sign_B, Status);
+                        if Status /= Ok then
+                           return;
+                        end if;
+                        Run_Val := E.Run;
+                        Lvl_Val := (if Sign_B = 1 then -E.Level else E.Level);
+                        Matched := True;
+                        exit;
+                     end if;
+                  end if;
+               end;
+            end loop;
+
+            if not Matched then
+               Status := Corrupt_Bitstream;
+               return;
+            end if;
+
             if K <= 63 then
-               Coeffs (K) := Lvl_Val;
+               if Run_Val <= 63 - K then
+                  K := K + 1 + Run_Val;
+                  if K <= 63 then
+                     Coeffs (K) := Lvl_Val;
+                  end if;
+               else
+                  K := 64;
+               end if;
             end if;
          end if;
-
-         <<Continue_Loop>>
       end loop;
 
-      Status := Ok;
+      --  All 63 AC slots exceeded without an EOB ("10") terminator.
+      Status := Corrupt_Bitstream;
    end Decode_ZigZag_Block;
 
    procedure Decode_Bitstream_RGB24
@@ -484,13 +509,19 @@ is
          Status := Buffer_Too_Small;
          return;
       end if;
+      if Byte_Len = 0 then
+         Status := Truncated_Input;
+         return;
+      end if;
 
       PSX.Bitstream.Init (R, PSX.Bitstream.Word16_LE_MSB_First);
       R.Byte_Pos := Start_Offset;
 
       --  PSX MDEC emits macroblocks in COLUMN-MAJOR order (top-to-bottom, left-to-right)!
       for MB_Col in 0 .. MB_Cols - 1 loop
+         pragma Loop_Invariant (R.Byte_Pos <= End_Offset and then R.Bit_Cnt <= 64);
          for MB_Row in 0 .. MB_Rows - 1 loop
+            pragma Loop_Invariant (R.Byte_Pos <= End_Offset and then R.Bit_Cnt <= 64);
             if MB_Col < Max_MB_Cols and then MB_Row < Max_MB_Rows then
                --  Block 0: Cr
                Decode_ZigZag_Block

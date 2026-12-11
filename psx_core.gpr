@@ -7,9 +7,11 @@ project PSX_Core is
    for Library_Kind use "static";
 
    package Compiler is
+      for Local_Configuration_Pragmas use Project'Project_Dir & "gnat.adc";
       for Default_Switches ("Ada") use
         ("-gnat12",
          "-gnatwa",
+         "-gnatwe",
          "-O2",
          "-gnata");
    end Compiler;
@@ -20,7 +22,7 @@ project PSX_Core is
          "--timeout=30",
          "--no-loop-unrolling",
          "--report=statistics",
-         "--warnings=continue");
+         "--warnings=error");
    end Prove;
 
 end PSX_Core;

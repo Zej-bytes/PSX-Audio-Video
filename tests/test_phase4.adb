@@ -122,6 +122,33 @@ package body Test_Phase4 is
       Assert (R > 220 and then G < 90 and then B = 128, "Red YCbCr tint mismatch");
       PSX.Video.YCbCr.YCbCr_To_RGB (0, 80, 0, R, G, B);
       Assert (B > 240 and then R = 128, "Blue YCbCr tint mismatch");
+
+      --  Negative Cr/Cb symmetric rounding: Cr = -10 => 128 + round(-14.023) = 114 (not 115)
+      PSX.Video.YCbCr.YCbCr_To_RGB (0, 0, -10, R, G, B);
+      Assert (R = 114 and then G = 135 and then B = 128,
+              "Negative Cr symmetric rounding mismatch: R=" & U8'Image (R) & " G=" & U8'Image (G));
+
+      --  Bilinear chroma upsampling must preserve all 256 constant chroma planes identically
+      --  (including all 128 negative values -128 .. -1).
+      declare
+         MB  : PSX.Video.Macroblock_Blocks;
+         RGB_N : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+         RGB_B : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+      begin
+         MB.Y0 := (others => 0);
+         MB.Y1 := (others => 0);
+         MB.Y2 := (others => 0);
+         MB.Y3 := (others => 0);
+         for C_Val in PSX.Video.Spatial_Sample loop
+            MB.Cb := (others => C_Val);
+            MB.Cr := (others => C_Val);
+            PSX.Video.YCbCr.Blit_Macroblock_RGB24 (MB, 0, 0, 16, 16, PSX.Video.Chroma_Nearest, RGB_N);
+            PSX.Video.YCbCr.Blit_Macroblock_RGB24 (MB, 0, 0, 16, 16, PSX.Video.Chroma_Bilinear, RGB_B);
+            Assert (RGB_B = RGB_N,
+                    "Constant bilinear chroma diverged from nearest at C="
+                    & PSX.Video.Spatial_Sample'Image (C_Val));
+         end loop;
+      end;
    end Test_MDEC_IDCT_And_YCbCr;
 
    procedure Test_BS_V2_And_V3_Decode (T : in out Fixture) is
@@ -449,31 +476,48 @@ package body Test_Phase4 is
       end if;
    end Test_STR_Assembly_And_AVI;
 
-   --  Bit-exact determinism test: 1 worker vs 4 parallel workers
+   --  Bit-exact determinism test: 1 worker vs 4 parallel workers (Context'Class, zero globals)
    Total_Det_Frames : constant Natural := 24;
-   Prod_Idx         : Natural := 0;
-   Active_AVI       : PSX.IO.Files.AVI_Writer;
 
-   procedure Det_Produce
-     (Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
-      Has_More : out Boolean)
+   type Det_Pipe_Context is limited new PSX.Concurrency.Video_Pipe.Frame_Pipeline_Context with record
+      Prod_Idx   : Natural := 0;
+      Active_AVI : PSX.IO.Files.AVI_Writer;
+   end record;
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Det_Pipe_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code);
+
+   overriding procedure Consume_Frame
+     (Ctx    : in out Det_Pipe_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+      Status : out Status_Code);
+
+   overriding procedure Produce_Frame
+     (Ctx      : in out Det_Pipe_Context;
+      Job      : out PSX.Concurrency.Video_Pipe.Raw_Frame_Job;
+      Has_More : out Boolean;
+      Status   : out Status_Code)
    is
-      Buf : Byte_Array (0 .. 1023);
-      Len : Natural;
-      Y_DC : I32;
+      Buf   : Byte_Array (0 .. 1023);
+      Len   : Natural;
+      Y_DC  : I32;
       Cr_DC : I32;
    begin
-      Job := (others => <>);
-      if Prod_Idx >= Total_Det_Frames then
+      Job    := (others => <>);
+      Status := Ok;
+      if Ctx.Prod_Idx >= Total_Det_Frames then
          Has_More := False;
          return;
       end if;
-      Y_DC  := -200 + I32 (Prod_Idx) * 18;
-      Cr_DC := -80 + I32 (Prod_Idx) * 6;
+      Y_DC  := -200 + I32 (Ctx.Prod_Idx) * 18;
+      Cr_DC := -80 + I32 (Ctx.Prod_Idx) * 6;
       Make_Solid_BS_V2 (2, 2, Y_DC, 0, Cr_DC, Buf, Len);
 
       Job :=
-        (Seq         => Prod_Idx,
+        (Seq         => Ctx.Prod_Idx,
          Header      => (MDEC_Codes => U16 (Len / 2), Q_Scale => 1, Version => 2),
          Width       => 32,
          Height      => 32,
@@ -481,21 +525,23 @@ package body Test_Phase4 is
          Chroma_Mode => PSX.Video.Chroma_Nearest,
          Enhance     => <>,
          Payload     => new Byte_Array (0 .. Len - 1),
-         Payload_Len => Len);
+         Payload_Len => Len,
+         others      => <>);
       for I in 0 .. Len - 1 loop
          Job.Payload (I) := Buf (I);
       end loop;
-      Prod_Idx := Prod_Idx + 1;
+      Ctx.Prod_Idx := Ctx.Prod_Idx + 1;
       Has_More := True;
-   end Det_Produce;
+   end Produce_Frame;
 
-   procedure Det_Consume
-     (Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
+   overriding procedure Consume_Frame
+     (Ctx    : in out Det_Pipe_Context;
+      Frame  : PSX.Concurrency.Video_Pipe.Decoded_Frame;
       Status : out Status_Code)
    is
    begin
-      PSX.IO.Files.Write_AVI_Video_RGB24 (Active_AVI, Frame.RGB.all, Status);
-   end Det_Consume;
+      PSX.IO.Files.Write_AVI_Video_RGB24 (Ctx.Active_AVI, Frame.RGB.all, Status);
+   end Consume_Frame;
 
    procedure Test_Parallel_Video_Determinism (T : in out Fixture) is
       pragma Unreferenced (T);
@@ -509,31 +555,35 @@ package body Test_Phase4 is
          Codec => PSX.Output.AVI.Codec_RGB24, Has_Audio => False,
          Sample_Rate => 37800, Channels => 2);
    begin
-      --  Run with 1 worker
-      Prod_Idx := 0;
-      PSX.IO.Files.Open_AVI (Active_AVI, Path_1, Params, St);
-      Assert (St = Ok, "Open Path_1 failed");
-      PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
-        (Produce      => Det_Produce'Access,
-         Consume      => Det_Consume'Access,
-         Worker_Count => 1,
-         Frames_Done  => Done_1,
-         Status       => St);
-      Assert (St = Ok and then Done_1 = Total_Det_Frames, "1-worker decode failed");
-      PSX.IO.Files.Close_AVI (Active_AVI, St);
+      --  Run with 1 worker using local Context'Class
+      declare
+         Ctx_1 : Det_Pipe_Context;
+      begin
+         PSX.IO.Files.Open_AVI (Ctx_1.Active_AVI, Path_1, Params, St);
+         Assert (St = Ok, "Open Path_1 failed");
+         PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
+           (Ctx          => Ctx_1,
+            Worker_Count => 1,
+            Frames_Done  => Done_1,
+            Status       => St);
+         Assert (St = Ok and then Done_1 = Total_Det_Frames, "1-worker decode failed");
+         PSX.IO.Files.Close_AVI (Ctx_1.Active_AVI, St);
+      end;
 
-      --  Run with 4 parallel workers
-      Prod_Idx := 0;
-      PSX.IO.Files.Open_AVI (Active_AVI, Path_4, Params, St);
-      Assert (St = Ok, "Open Path_4 failed");
-      PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
-        (Produce      => Det_Produce'Access,
-         Consume      => Det_Consume'Access,
-         Worker_Count => 4,
-         Frames_Done  => Done_4,
-         Status       => St);
-      Assert (St = Ok and then Done_4 = Total_Det_Frames, "4-worker decode failed");
-      PSX.IO.Files.Close_AVI (Active_AVI, St);
+      --  Run with 4 parallel workers using independent local Context'Class
+      declare
+         Ctx_4 : Det_Pipe_Context;
+      begin
+         PSX.IO.Files.Open_AVI (Ctx_4.Active_AVI, Path_4, Params, St);
+         Assert (St = Ok, "Open Path_4 failed");
+         PSX.Concurrency.Video_Pipe.Run_Parallel_Decode
+           (Ctx          => Ctx_4,
+            Worker_Count => 4,
+            Frames_Done  => Done_4,
+            Status       => St);
+         Assert (St = Ok and then Done_4 = Total_Det_Frames, "4-worker decode failed");
+         PSX.IO.Files.Close_AVI (Ctx_4.Active_AVI, St);
+      end;
 
       --  Compare byte-for-byte
       PSX.IO.Files.Read_Entire_File (Path_1, D1, St);
@@ -555,6 +605,177 @@ package body Test_Phase4 is
       end if;
    end Test_Parallel_Video_Determinism;
 
+   procedure Test_OpenDML_Rollover_And_Upgrade (T : in out Fixture) is
+      pragma Unreferenced (T);
+      Path_Direct  : constant String := "obj/test_odml_direct.avi";
+      Path_Upgrade : constant String := "obj/test_odml_upgrade.avi";
+      Split_Sz     : constant U64 := 64_000;
+      Total_F      : constant Natural := 24;
+      Aud_Samples  : constant Natural := 2940 * 2;
+      Params       : constant PSX.Output.AVI.AVI_Params :=
+        (Width       => 16,
+         Height      => 16,
+         FPS_Num     => 15,
+         FPS_Den     => 1,
+         Codec       => PSX.Output.AVI.Codec_RGB24,
+         Has_Audio   => True,
+         Sample_Rate => 44100,
+         Channels    => 2);
+      RGB : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+      PCM : constant I16_Array (0 .. Aud_Samples - 1) := (others => 123);
+      W1, W2 : PSX.IO.Files.AVI_Writer;
+      D1, D2 : PSX.IO.Files.Byte_Array_Access := null;
+      St     : Status_Code;
+
+      procedure Write_Stream (W : in out PSX.IO.Files.AVI_Writer) is
+      begin
+         for F in 0 .. Total_F - 1 loop
+            for I in RGB'Range loop
+               RGB (I) := U8 ((F * 19 + I) mod 251);
+            end loop;
+            PSX.IO.Files.Write_AVI_Video_RGB24 (W, RGB, St);
+            Assert (St = Ok, "OpenDML video write failed at frame" & Natural'Image (F));
+            PSX.IO.Files.Write_AVI_Audio_PCM16 (W, PCM, Aud_Samples, St);
+            Assert (St = Ok, "OpenDML audio write failed at frame" & Natural'Image (F));
+         end loop;
+         PSX.IO.Files.Close_AVI (W, St);
+         Assert (St = Ok, "Close_AVI OpenDML failed");
+      end Write_Stream;
+   begin
+      if Ada.Directories.Exists (Path_Direct) then
+         Ada.Directories.Delete_File (Path_Direct);
+      end if;
+      if Ada.Directories.Exists (Path_Upgrade) then
+         Ada.Directories.Delete_File (Path_Upgrade);
+      end if;
+
+      PSX.IO.Files.Open_AVI
+        (W1, Path_Direct, Params, St, OpenDML => True, Split_Bytes => Split_Sz);
+      Assert (St = Ok, "Open_AVI (OpenDML => True) failed");
+      Write_Stream (W1);
+
+      PSX.IO.Files.Open_AVI
+        (W2, Path_Upgrade, Params, St, OpenDML => False, Split_Bytes => Split_Sz);
+      Assert (St = Ok, "Open_AVI (OpenDML => False) failed");
+      Write_Stream (W2);
+
+      PSX.IO.Files.Read_Entire_File (Path_Direct, D1, St);
+      Assert (St = Ok and then D1 /= null, "Read direct OpenDML AVI failed");
+      PSX.IO.Files.Read_Entire_File (Path_Upgrade, D2, St);
+      Assert (St = Ok and then D2 /= null, "Read upgraded OpenDML AVI failed");
+
+      Assert (D1'Length = D2'Length, "Direct vs Upgraded OpenDML AVI length mismatch");
+      for I in D1'Range loop
+         Assert (D1 (I) = D2 (I),
+                 "Direct vs Upgraded OpenDML byte mismatch at" & Natural'Image (I));
+      end loop;
+
+      --  Verify multi-RIFF structure ('AVI ' followed by >= 2 'AVIX' sections)
+      declare
+         Pos        : Natural := 0;
+         Riff_Count : Natural := 0;
+         Avix_Count : Natural := 0;
+      begin
+         while Pos + 12 <= D1'Length loop
+            Assert (D1 (Pos) = Character'Pos ('R')
+                    and then D1 (Pos + 1) = Character'Pos ('I')
+                    and then D1 (Pos + 2) = Character'Pos ('F')
+                    and then D1 (Pos + 3) = Character'Pos ('F'),
+                    "Expected RIFF header at offset" & Natural'Image (Pos));
+            declare
+               Riff_Sz : constant U32 := PSX.Endian.Read_U32_LE (D1.all, Pos + 4);
+            begin
+               if Riff_Count = 0 then
+                  Assert (D1 (Pos + 8) = Character'Pos ('A')
+                          and then D1 (Pos + 9) = Character'Pos ('V')
+                          and then D1 (Pos + 10) = Character'Pos ('I')
+                          and then D1 (Pos + 11) = Character'Pos (' '),
+                          "First RIFF must be 'AVI '");
+               else
+                  Assert (D1 (Pos + 8) = Character'Pos ('A')
+                          and then D1 (Pos + 9) = Character'Pos ('V')
+                          and then D1 (Pos + 10) = Character'Pos ('I')
+                          and then D1 (Pos + 11) = Character'Pos ('X'),
+                          "Extension RIFF must be 'AVIX'");
+                  Avix_Count := Avix_Count + 1;
+               end if;
+               Riff_Count := Riff_Count + 1;
+               Pos := Pos + 8 + Natural (Riff_Sz);
+            end;
+         end loop;
+         Assert (Pos = D1'Length, "RIFF chain must terminate at exact EOF");
+         Assert (Avix_Count >= 2, "Expected at least 2 AVIX extension sections");
+
+         --  avih.dwTotalFrames = RIFF #0 frames (< Total_F), vid strh.dwLength = Total_F
+         Assert (PSX.Endian.Read_U32_LE (D1.all, 48) < U32 (Total_F),
+                 "avih.dwTotalFrames should count RIFF #0 only when AVIX is present");
+         Assert (PSX.Endian.Read_U32_LE (D1.all, 140) = U32 (Total_F),
+                 "Video strh.dwLength must match total frames across all RIFF sections");
+         declare
+            Vid_Ents : constant Natural := Natural (PSX.Endian.Read_U32_LE (D1.all, 212 + 12));
+            Aud_Indx : constant Natural := 8436 + 116;
+            Aud_Ents : constant Natural := Natural (PSX.Endian.Read_U32_LE (D1.all, Aud_Indx + 12));
+            Sum_V    : Natural := 0;
+            Sum_A    : Natural := 0;
+         begin
+            Assert (Vid_Ents >= 2 and then Vid_Ents <= Riff_Count,
+                    "Video indx entry count out of range");
+            Assert (Aud_Ents >= 2 and then Aud_Ents <= Riff_Count,
+                    "Audio indx entry count out of range");
+            for K in 0 .. Vid_Ents - 1 loop
+               declare
+                  Off : constant Natural :=
+                    Natural (PSX.Endian.Read_U32_LE (D1.all, 212 + 32 + K * 16));
+                  Dur : constant Natural :=
+                    Natural (PSX.Endian.Read_U32_LE (D1.all, 212 + 32 + K * 16 + 12));
+               begin
+                  Assert (D1 (Off) = Character'Pos ('i')
+                          and then D1 (Off + 1) = Character'Pos ('x')
+                          and then D1 (Off + 2) = Character'Pos ('0')
+                          and then D1 (Off + 3) = Character'Pos ('0'),
+                          "Video indx offset must point to ix00");
+                  Sum_V := Sum_V + Dur;
+               end;
+            end loop;
+            for K in 0 .. Aud_Ents - 1 loop
+               declare
+                  Off : constant Natural :=
+                    Natural (PSX.Endian.Read_U32_LE (D1.all, Aud_Indx + 32 + K * 16));
+                  Dur : constant Natural :=
+                    Natural (PSX.Endian.Read_U32_LE (D1.all, Aud_Indx + 32 + K * 16 + 12));
+               begin
+                  Assert (D1 (Off) = Character'Pos ('i')
+                          and then D1 (Off + 1) = Character'Pos ('x')
+                          and then D1 (Off + 2) = Character'Pos ('0')
+                          and then D1 (Off + 3) = Character'Pos ('1'),
+                          "Audio indx offset must point to ix01");
+                  Sum_A := Sum_A + Dur;
+               end;
+            end loop;
+            Assert (Sum_V = Total_F, "Sum of ix00 durations must equal total frames");
+            Assert (Sum_A = Total_F * (Aud_Samples / 2),
+                    "Sum of ix01 durations must equal total audio sample frames");
+         end;
+
+         declare
+            Dmlh_Off : constant Natural :=
+              PSX.Output.AVI.AVI_OpenDML_Header_With_Audio - 12 - 268 + 20;
+         begin
+            Assert (PSX.Endian.Read_U32_LE (D1.all, Dmlh_Off) = U32 (Total_F),
+                    "odml/dmlh dwTotalFrames must match total frames across all sections");
+         end;
+      end;
+
+      PSX.IO.Files.Free_Bytes (D1);
+      PSX.IO.Files.Free_Bytes (D2);
+      if Ada.Directories.Exists (Path_Direct) then
+         Ada.Directories.Delete_File (Path_Direct);
+      end if;
+      if Ada.Directories.Exists (Path_Upgrade) then
+         Ada.Directories.Delete_File (Path_Upgrade);
+      end if;
+   end Test_OpenDML_Rollover_And_Upgrade;
+
    function Suite return AUnit.Test_Suites.Access_Test_Suite is
       Ret : constant AUnit.Test_Suites.Access_Test_Suite :=
         AUnit.Test_Suites.New_Suite;
@@ -565,6 +786,8 @@ package body Test_Phase4 is
       Ret.Add_Test (Caller.Create ("STR Chunk Assembly & AVI Mux", Test_STR_Assembly_And_AVI'Access));
       Ret.Add_Test (Caller.Create ("Parallel Video Pipe Determinism (1 vs 4 workers)",
                                    Test_Parallel_Video_Determinism'Access));
+      Ret.Add_Test (Caller.Create ("OpenDML AVI 2.0 AVIX Rollover & Upgrade",
+                                   Test_OpenDML_Rollover_And_Upgrade'Access));
       return Ret;
    end Suite;
 

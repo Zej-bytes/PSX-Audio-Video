@@ -18,6 +18,7 @@ package PSX.Concurrency.Reorder is
       entry Acquire_Credit (Accepted : out Boolean);
 
       procedure Put (Seq : Natural; Item : Element_Type);
+      procedure Put (Seq : Natural; Item : Element_Type; Accepted : out Boolean);
 
       entry Take_Next
         (Seq      : out Natural;
@@ -27,6 +28,9 @@ package PSX.Concurrency.Reorder is
       procedure Close;
       procedure Abort_All;
       procedure Reset;
+
+      --  Non-blocking drain for post-join cleanup of abandoned ready slots.
+      procedure Drain_Unconsumed (Item : out Element_Type; Got_Item : out Boolean);
 
       function Pending_Count return Natural;
    private

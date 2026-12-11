@@ -6,20 +6,73 @@ with Ada.Directories;
 
 package body PSX.IO.CUE is
 
-   use Ada.Strings;
-   use Ada.Strings.Fixed;
-   use Ada.Characters.Handling;
+   package SF renames Ada.Strings.Fixed;
+
+   function Normalize_Whitespace (S : String) return String is
+      Out_Str  : String (1 .. S'Length);
+      Len      : Natural := 0;
+      In_Quote : Boolean := False;
+      Prev_Sp  : Boolean := True;
+   begin
+      for I in S'Range loop
+         declare
+            Ch : constant Character := S (I);
+         begin
+            if Ch = '"' then
+               In_Quote := not In_Quote;
+               Len := Len + 1;
+               Out_Str (Len) := Ch;
+               Prev_Sp := False;
+            elsif not In_Quote and then (Ch = ' ' or else Ch = ASCII.HT or else Ch = ASCII.CR) then
+               if not Prev_Sp then
+                  Len := Len + 1;
+                  Out_Str (Len) := ' ';
+                  Prev_Sp := True;
+               end if;
+            else
+               Len := Len + 1;
+               Out_Str (Len) := Ch;
+               Prev_Sp := False;
+            end if;
+         end;
+      end loop;
+      while Len > 0 and then Out_Str (Len) = ' ' loop
+         Len := Len - 1;
+      end loop;
+      return Out_Str (1 .. Len);
+   end Normalize_Whitespace;
+
+   function Resolve_Track_Path (Base_Dir, Rel : String) return String is
+   begin
+      if Rel'Length = 0 then
+         return "";
+      end if;
+      if Base_Dir'Length > 0 then
+         declare
+            Candidate : constant String := Ada.Directories.Compose (Base_Dir, Rel);
+         begin
+            if Ada.Directories.Exists (Candidate) or else not Ada.Directories.Exists (Rel) then
+               return Candidate;
+            end if;
+         exception
+            when others =>
+               --  rationale: Rel may already be an absolute path; fall back to Rel directly
+               null;
+         end;
+      end if;
+      return Rel;
+   end Resolve_Track_Path;
 
    function Parse_MSF_Token (Token : String; Addr : out PSX.CD.MSF_Address) return Boolean is
       C1, C2 : Natural;
       M, S, F : Natural;
    begin
       Addr := (0, 0, 0);
-      C1 := Index (Token, ":");
+      C1 := SF.Index (Token, ":");
       if C1 = 0 or else C1 >= Token'Last then
          return False;
       end if;
-      C2 := Index (Token (C1 + 1 .. Token'Last), ":");
+      C2 := SF.Index (Token (C1 + 1 .. Token'Last), ":");
       if C2 = 0 or else C2 >= Token'Last then
          return False;
       end if;
@@ -53,37 +106,48 @@ package body PSX.IO.CUE is
    is
       F            : Ada.Text_IO.File_Type;
       Current_File : Unbounded_String := Null_Unbounded_String;
-      Base_Dir     : constant String := Ada.Directories.Containing_Directory (CUE_Path);
+      Base_Dir     : Unbounded_String := Null_Unbounded_String;
    begin
       Sheet.Track_Count := 0;
-      if not Ada.Directories.Exists (CUE_Path) then
+      if CUE_Path'Length = 0 or else not Ada.Directories.Exists (CUE_Path) then
          Status := IO_Error;
          return;
       end if;
+      begin
+         Base_Dir := To_Unbounded_String (Ada.Directories.Containing_Directory (CUE_Path));
+      exception
+         when others =>
+            Base_Dir := Null_Unbounded_String;
+      end;
 
       Ada.Text_IO.Open (F, Ada.Text_IO.In_File, CUE_Path);
       while not Ada.Text_IO.End_Of_File (F) loop
          declare
-            Raw_Line : constant String := Trim (Ada.Text_IO.Get_Line (F), Both);
-            Upper    : constant String := To_Upper (Raw_Line);
+            Raw_Line : constant String := Normalize_Whitespace (Ada.Text_IO.Get_Line (F));
+            Upper    : constant String := Ada.Characters.Handling.To_Upper (Raw_Line);
          begin
             if Upper'Length >= 5 and then Upper (Upper'First .. Upper'First + 4) = "FILE " then
                declare
-                  Q1 : constant Natural := Index (Raw_Line, """");
+                  Q1 : constant Natural := SF.Index (Raw_Line, """");
                   Q2 : Natural := 0;
                begin
                   if Q1 > 0 and then Q1 < Raw_Line'Last then
-                     Q2 := Index (Raw_Line (Q1 + 1 .. Raw_Line'Last), """");
+                     Q2 := SF.Index (Raw_Line (Q1 + 1 .. Raw_Line'Last), """");
                   end if;
                   if Q1 > 0 and then Q2 > Q1 + 1 then
+                     Current_File := To_Unbounded_String
+                       (Resolve_Track_Path (To_String (Base_Dir), Raw_Line (Q1 + 1 .. Q2 - 1)));
+                  else
                      declare
-                        Rel : constant String := Raw_Line (Q1 + 1 .. Q2 - 1);
+                        Rest : constant String :=
+                          SF.Trim (Raw_Line (Raw_Line'First + 5 .. Raw_Line'Last), Ada.Strings.Both);
+                        Sp   : constant Natural := SF.Index (Rest, " ", Going => Ada.Strings.Backward);
+                        Rel  : constant String :=
+                          (if Sp > Rest'First then Rest (Rest'First .. Sp - 1) else Rest);
                      begin
-                        if Ada.Directories.Exists (Rel) then
-                           Current_File := To_Unbounded_String (Rel);
-                        else
+                        if Rel'Length > 0 then
                            Current_File := To_Unbounded_String
-                             (Ada.Directories.Compose (Base_Dir, Rel));
+                             (Resolve_Track_Path (To_String (Base_Dir), Rel));
                         end if;
                      end;
                   end if;
@@ -93,8 +157,8 @@ package body PSX.IO.CUE is
               and then Sheet.Track_Count < Max_Tracks
             then
                declare
-                  Rest : constant String := Trim (Upper (Upper'First + 6 .. Upper'Last), Both);
-                  Sp   : constant Natural := Index (Rest, " ");
+                  Rest : constant String := SF.Trim (Upper (Upper'First + 6 .. Upper'Last), Ada.Strings.Both);
+                  Sp   : constant Natural := SF.Index (Rest, " ");
                   Num  : Positive := 1;
                   Kind : Track_Kind := Track_Unknown;
                begin
@@ -107,7 +171,7 @@ package body PSX.IO.CUE is
                      end;
                      declare
                         Mode_Str : constant String :=
-                          Trim (Rest (Sp + 1 .. Rest'Last), Both);
+                          SF.Trim (Rest (Sp + 1 .. Rest'Last), Ada.Strings.Both);
                      begin
                         if Mode_Str = "MODE2/2352" then
                            Kind := Track_Mode2_2352;
@@ -130,19 +194,34 @@ package body PSX.IO.CUE is
                      Start_MSF => (0, 0, 0),
                      Start_LBA => 0);
                end;
-            elsif Upper'Length >= 9
-              and then Upper (Upper'First .. Upper'First + 8) = "INDEX 01 "
+            elsif Upper'Length >= 6
+              and then Upper (Upper'First .. Upper'First + 5) = "INDEX "
               and then Sheet.Track_Count > 0
             then
                declare
-                  Tok  : constant String := Trim (Raw_Line (Raw_Line'First + 9 .. Raw_Line'Last), Both);
-                  Addr : PSX.CD.MSF_Address;
+                  Rest : constant String := SF.Trim (Raw_Line (Raw_Line'First + 6 .. Raw_Line'Last), Ada.Strings.Both);
+                  Sp   : constant Natural := SF.Index (Rest, " ");
                begin
-                  if Parse_MSF_Token (Tok, Addr) then
-                     Sheet.Tracks (Sheet.Track_Count).Start_MSF := Addr;
-                     Sheet.Tracks (Sheet.Track_Count).Start_LBA :=
-                       ((Natural (Addr.Minute) * 60) + Natural (Addr.Second)) * 75
-                       + Natural (Addr.Frame);
+                  if Sp > Rest'First and then Sp < Rest'Last then
+                     declare
+                        Idx_Tok : constant String := Rest (Rest'First .. Sp - 1);
+                        MSF_Tok : constant String := SF.Trim (Rest (Sp + 1 .. Rest'Last), Ada.Strings.Both);
+                        Idx_Num : Natural := 99;
+                        Addr    : PSX.CD.MSF_Address;
+                     begin
+                        begin
+                           Idx_Num := Natural'Value (Idx_Tok);
+                        exception
+                           when others =>
+                              Idx_Num := 99;
+                        end;
+                        if Idx_Num = 1 and then Parse_MSF_Token (MSF_Tok, Addr) then
+                           Sheet.Tracks (Sheet.Track_Count).Start_MSF := Addr;
+                           Sheet.Tracks (Sheet.Track_Count).Start_LBA :=
+                             ((Natural (Addr.Minute) * 60) + Natural (Addr.Second)) * 75
+                             + Natural (Addr.Frame);
+                        end if;
+                     end;
                   end if;
                end;
             end if;

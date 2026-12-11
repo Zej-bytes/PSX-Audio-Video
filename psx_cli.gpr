@@ -9,9 +9,11 @@ project PSX_CLI is
    for Main use ("psx_cli_main.adb");
 
    package Compiler is
+      for Local_Configuration_Pragmas use Project'Project_Dir & "gnat.adc";
       for Default_Switches ("Ada") use
         ("-gnat12",
          "-gnatwa",
+         "-gnatwe",
          "-O2",
          "-gnata");
    end Compiler;

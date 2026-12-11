@@ -4,6 +4,7 @@ with PSX.Endian;
 package body PSX.Index
   with SPARK_Mode => On
 is
+   use type PSX.CD.Sector_Mode;
    use type PSX.Video.Variants.Variant_Sector_Kind;
    use type PSX.Video.Variants.Video_Variant;
    --  Maximum sector gap before considering an interleaved XA/STR stream ended
@@ -172,14 +173,13 @@ is
       --  1. Claim CD-XA Audio sector (Mode 2 Form 2 Real-Time Audio)
       if PSX.CD.Is_XA_Audio (Parsed) then
          declare
+            subtype Active_XA_Link is Integer range -1 .. Max_Active_XA - 1;
             F_Num : constant U8 := Parsed.Subheader.File_Number;
             Ch    : constant U8 := Parsed.Subheader.Channel;
-            Found : Integer := -1;
-            Free  : Integer := -1;
+            Found : Active_XA_Link := -1;
+            Free  : Active_XA_Link := -1;
          begin
             for S in 0 .. Max_Active_XA - 1 loop
-               pragma Loop_Invariant (Found in -1 .. Max_Active_XA - 1);
-               pragma Loop_Invariant (Free in -1 .. Max_Active_XA - 1);
                if P.XA_Streams (S).Active
                  and then P.XA_Streams (S).File_Number = F_Num
                  and then P.XA_Streams (S).Channel = Ch
@@ -213,6 +213,10 @@ is
                end if;
             end if;
          end;
+         return;
+      end if;
+
+      if Parsed.Mode = PSX.CD.Mode_Audio_CDDA then
          return;
       end if;
 
@@ -259,7 +263,9 @@ is
          end if;
 
          --  3. Scan Form 1 / Mode 1 sectors for embedded TIM images (including multi-sector TIMs!)
-         if Data_Len >= 20 then
+         if Parsed.Mode in PSX.CD.Mode_1 | PSX.CD.Mode_2_Form_1
+           and then Data_Len >= 20
+         then
             declare
                Off      : Natural := 0;
                TIM_Info : PSX.Image.TIM.TIM_Info;
@@ -339,7 +345,7 @@ is
                  and then Catalog (I).Start_Sector >= Catalog (J).Start_Sector
                  and then Catalog (I).Start_Sector <= Catalog (J).End_Sector
                then
-                  Catalog (I).Parent_ID := Integer (Catalog (J).ID);
+                  Catalog (I).Parent_ID := Item_Link_ID (Catalog (J).ID);
                   exit;
                end if;
             end loop;

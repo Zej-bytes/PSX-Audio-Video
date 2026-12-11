@@ -46,7 +46,8 @@ is
      (case Speed is
         when Speed_1X => 75,
         when Speed_2X => 150)
-     with Global => null;
+     with Global  => null,
+          Depends => (Sectors_Per_Second'Result => Speed);
 
    --  Validate that a frame fits within PSX.Image bounds too
    pragma Compile_Time_Error

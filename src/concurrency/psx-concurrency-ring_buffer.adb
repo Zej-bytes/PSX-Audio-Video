@@ -39,10 +39,19 @@ package body PSX.Concurrency.Ring_Buffer is
       begin
          Aborted := True;
          Closed  := True;
-         Len     := 0;
-         Head    := 0;
-         Tail    := 0;
       end Abort_All;
+
+      procedure Drain_Unconsumed (Item : out Element_Type; Got_Item : out Boolean) is
+      begin
+         if Len = 0 then
+            Got_Item := False;
+            return;
+         end if;
+         Item     := Data (Head);
+         Head     := (Head + 1) mod Capacity;
+         Len      := Len - 1;
+         Got_Item := True;
+      end Drain_Unconsumed;
 
       procedure Reset is
       begin

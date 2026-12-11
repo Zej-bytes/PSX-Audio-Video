@@ -1,17 +1,21 @@
 package PSX.Concurrency.Batch_Pool is
 
-   --  Callback invoked concurrently by worker tasks for each Job_Index in 0 .. Job_Count - 1.
-   type Batch_Job_Callback is access procedure
-     (Job_Index : Natural;
-      Worker_ID : Positive;
-      Status    : out Status_Code);
+   --  Caller-owned job context dispatched across worker tasks without globals.
+   --  Implementations must be thread-safe for concurrent Execute calls on disjoint Job_Index values.
+   type Batch_Job_Context is limited interface;
 
-   --  Execute Job_Count independent jobs concurrently across Worker_Count Ada tasks
-   --  with lock-free work claiming, cooperative cancellation, and progress reporting.
+   procedure Execute
+     (Ctx       : in out Batch_Job_Context;
+      Job_Index : Natural;
+      Worker_ID : Positive;
+      Status    : out Status_Code) is abstract;
+
+   --  Execute Job_Count jobs (0 .. Job_Count - 1) across Worker_Count tasks.
+   --  Each worker claims jobs dynamically via protected Dispatcher until done or cancelled.
    procedure Run_Parallel_Batch
      (Job_Count    : Natural;
       Worker_Count : Positive;
-      Work         : Batch_Job_Callback;
+      Ctx          : in out Batch_Job_Context'Class;
       Cancel       : Cancel_Token_Access := null;
       Progress     : Progress_Monitor_Access := null;
       Succeeded    : out Natural;

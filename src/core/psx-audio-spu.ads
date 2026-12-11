@@ -28,8 +28,11 @@ is
      (Data   : Byte_Array;
       Info   : out VAG_Info;
       Status : out Status_Code)
-     with Global => null,
-          Pre    => Data'First = 0;
+     with Global  => null,
+          Depends => (Info   => Data,
+                      Status => Data),
+          Pre     => Data'First = 0,
+          Post    => (if Status = Ok then Info.Data_Offset = VAG_Header_Bytes);
 
    --  Decode one 16-byte SPU ADPCM block into 28 signed 16-bit PCM samples.
    procedure Decode_Block
@@ -39,8 +42,11 @@ is
       Out_PCM    : in out I16_Array;
       Out_Offset : Natural;
       Flags      : out SPU_Flags)
-     with Global => null,
-          Pre    => Data'First = 0
+     with Global  => null,
+          Depends => (State   => (Data, Offset, State),
+                      Out_PCM =>+ (Data, Offset, State, Out_Offset),
+                      Flags   => (Data, Offset)),
+          Pre     => Data'First = 0
                     and then Out_PCM'First = 0
                     and then Data'Length >= SPU_Block_Bytes
                     and then Offset <= Data'Length - SPU_Block_Bytes
@@ -56,12 +62,16 @@ is
       Out_PCM         : out I16_Array;
       Samples_Written : out Natural;
       Status          : out Status_Code)
-     with Global => null,
-          Pre    => Data'First = 0
+     with Global  => null,
+          Depends => (State           => (Data, Start_Offset, Byte_Len, State, Out_PCM),
+                      Out_PCM         => (Data, Start_Offset, Byte_Len, State, Out_PCM),
+                      Samples_Written => (Data, Start_Offset, Byte_Len, Out_PCM),
+                      Status          => (Data, Start_Offset, Byte_Len, Out_PCM)),
+          Pre     => Data'First = 0
                     and then Out_PCM'First = 0
                     and then Start_Offset <= Data'Length
                     and then Byte_Len <= Data'Length - Start_Offset,
-          Post   => Samples_Written <= Out_PCM'Length;
+          Post    => Samples_Written <= Out_PCM'Length;
 
    --  Decode all (Byte_Len / 16) raw SPU ADPCM blocks continuously without
    --  stopping on hardware DMA loop flags (used for Square FF8/FF9/CC movie
@@ -74,11 +84,15 @@ is
       Out_PCM         : out I16_Array;
       Samples_Written : out Natural;
       Status          : out Status_Code)
-     with Global => null,
-          Pre    => Data'First = 0
+     with Global  => null,
+          Depends => (State           => (Data, Start_Offset, Byte_Len, State, Out_PCM),
+                      Out_PCM         => (Data, Start_Offset, Byte_Len, State, Out_PCM),
+                      Samples_Written => (Byte_Len, Out_PCM),
+                      Status          => (Byte_Len, Out_PCM)),
+          Pre     => Data'First = 0
                     and then Out_PCM'First = 0
                     and then Start_Offset <= Data'Length
                     and then Byte_Len <= Data'Length - Start_Offset,
-          Post   => Samples_Written <= Out_PCM'Length;
+          Post    => Samples_Written <= Out_PCM'Length;
 
 end PSX.Audio.SPU;

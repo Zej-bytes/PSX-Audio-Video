@@ -25,7 +25,8 @@ is
       Fmt_Raw_2448);
 
    function Bytes_Per_Sector (Fmt : Sector_Format) return Raw_Sector_Size
-     with Global => null;
+     with Global  => null,
+          Depends => (Bytes_Per_Sector'Result => Fmt);
 
    function Bytes_Per_Sector (Fmt : Sector_Format) return Raw_Sector_Size is
      (case Fmt is
@@ -89,29 +90,38 @@ is
    --  Check whether Data (Offset .. Offset + 11) matches CD-ROM sync pattern
    --  00 FF FF FF FF FF FF FF FF FF FF 00.
    function Has_CD_Sync (Data : Byte_Array; Offset : Natural) return Boolean
-     with Global => null,
-          Pre    => Data'Length >= 12
-                    and then Offset >= Data'First
-                    and then Offset <= Data'Last - 11;
+     with Global  => null,
+          Depends => (Has_CD_Sync'Result => (Data, Offset)),
+          Pre     => Data'Length >= 12
+                     and then Offset >= Data'First
+                     and then Offset <= Data'Last - 11;
 
    --  Decode a BCD byte (0x00 .. 0x99) into binary 0 .. 99.
    procedure Decode_BCD
      (Raw   : U8;
       Value : out U8;
       Valid : out Boolean)
-     with Global => null,
-          Post   => (if Valid then Value <= 99 else Value = 0);
+     with Global  => null,
+          Depends => (Value => Raw,
+                      Valid => Raw),
+          Post    => (if Valid then Value <= 99 else Value = 0);
+
+   --  Exact range of MSF-to-LBA conversions (-150 .. 1,166,730)
+   subtype LBA_Offset is Integer range -150 .. 1_166_730;
 
    --  Convert MSF to logical sector index (subtracting 2-second 150-sector lead-in).
-   function MSF_To_LBA (Addr : MSF_Address) return Integer
-     with Global => null;
+   function MSF_To_LBA (Addr : MSF_Address) return LBA_Offset
+     with Global  => null,
+          Depends => (MSF_To_LBA'Result => Addr);
 
    --  Parse submode and coding info bytes.
    function Parse_Submode (B : U8) return XA_Submode
-     with Global => null;
+     with Global  => null,
+          Depends => (Parse_Submode'Result => B);
 
    function Parse_Coding_Info (B : U8) return XA_Coding_Info
-     with Global => null;
+     with Global  => null,
+          Depends => (Parse_Coding_Info'Result => B);
 
    --  Parse a single CD-ROM sector according to its known container format.
    --  Guarantees Data_Offset + Data_Length <= Bytes_Per_Sector (Fmt).
@@ -119,26 +129,31 @@ is
      (Raw    : Byte_Array;
       Fmt    : Sector_Format;
       Result : out Parsed_Sector)
-     with Global => null,
-          Pre    => Raw'First = 0
-                    and then Raw'Length >= Bytes_Per_Sector (Fmt),
-          Post   => Result.Data_Offset <= Bytes_Per_Sector (Fmt)
-                    and then Result.Data_Length <= Bytes_Per_Sector (Fmt) - Result.Data_Offset;
+     with Global  => null,
+          Depends => (Result => (Raw, Fmt)),
+          Pre     => Raw'First = 0
+                     and then Raw'Length >= Bytes_Per_Sector (Fmt),
+          Post    => Result.Data_Offset <= Bytes_Per_Sector (Fmt)
+                     and then Result.Data_Length <= Bytes_Per_Sector (Fmt) - Result.Data_Offset;
 
    --  Detect sector format from the first >= 4896 bytes (2 max sectors) of a disc image.
    function Detect_Format (Header_Bytes : Byte_Array; File_Size : U64) return Sector_Format
-     with Global => null,
-          Pre    => Header_Bytes'First = 0;
+     with Global  => null,
+          Depends => (Detect_Format'Result => (Header_Bytes, File_Size)),
+          Pre     => Header_Bytes'First = 0;
 
    --  Helper predicates on parsed sectors
    function Is_XA_Audio (S : Parsed_Sector) return Boolean
-     with Global => null;
+     with Global  => null,
+          Depends => (Is_XA_Audio'Result => S);
 
    function Is_Mode2_Form1 (S : Parsed_Sector) return Boolean
-     with Global => null;
+     with Global  => null,
+          Depends => (Is_Mode2_Form1'Result => S);
 
    function Is_Mode2_Form2 (S : Parsed_Sector) return Boolean
-     with Global => null;
+     with Global  => null,
+          Depends => (Is_Mode2_Form2'Result => S);
 
    function Is_XA_Audio (S : Parsed_Sector) return Boolean is
      (S.Mode = Mode_2_Form_2

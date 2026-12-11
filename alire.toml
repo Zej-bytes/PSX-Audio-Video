@@ -3,10 +3,14 @@ description = "PlayStation 1 audio, video, and image converter in Ada/SPARK"
 version = "0.1.0-dev"
 
 authors = ["Zej-bytes"]
-maintainers = ["Zej-bytes"]
+maintainers = ["Zej-bytes <zej-bytes@users.noreply.github.com>"]
+maintainers-logins = ["Zej-bytes"]
 licenses = "GPL-3.0-or-later"
 
 project-files = ["psx_core.gpr", "psx_app.gpr", "psx_cli.gpr", "psx_gui.gpr"]
 
 [[depends-on]]
-gnatprove = "*"
+gnatprove = "~16.1.0"
+
+[[depends-on]]
+aunit = "^26.0.0"

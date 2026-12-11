@@ -32,10 +32,10 @@ is
       end if;
    end Decode_BCD;
 
-   function MSF_To_LBA (Addr : MSF_Address) return Integer is
-      M : constant Integer := Integer (Addr.Minute);
-      S : constant Integer := Integer (Addr.Second);
-      F : constant Integer := Integer (Addr.Frame);
+   function MSF_To_LBA (Addr : MSF_Address) return LBA_Offset is
+      M : constant LBA_Offset := LBA_Offset (Addr.Minute);
+      S : constant LBA_Offset := LBA_Offset (Addr.Second);
+      F : constant LBA_Offset := LBA_Offset (Addr.Frame);
    begin
       return ((M * 60) + S) * 75 + F - 150;
    end MSF_To_LBA;
@@ -195,26 +195,16 @@ is
          else
             return Fmt_Raw_2352;
          end if;
+      elsif File_Size > 0 and then (File_Size mod Sector_Size_ISO_2048) = 0 then
+         return Fmt_ISO_2048;
+      elsif File_Size > 0 and then (File_Size mod Sector_Size_M2_2336) = 0 then
+         return Fmt_Mode2_2336;
+      elsif File_Size > 0 and then (File_Size mod Sector_Size_MDF_2448) = 0 then
+         return Fmt_Raw_2448;
+      elsif File_Size > 0 and then (File_Size mod Sector_Size_Raw_2352) = 0 then
+         return Fmt_Raw_2352;
       else
-         if File_Size > 0
-           and then (File_Size mod Sector_Size_ISO_2048) = 0
-         then
-            return Fmt_ISO_2048;
-         elsif File_Size > 0
-           and then (File_Size mod Sector_Size_M2_2336) = 0
-         then
-            return Fmt_Mode2_2336;
-         elsif File_Size > 0
-           and then (File_Size mod Sector_Size_MDF_2448) = 0
-         then
-            return Fmt_Raw_2448;
-         elsif File_Size > 0
-           and then (File_Size mod Sector_Size_Raw_2352) = 0
-         then
-            return Fmt_Raw_2352;
-         else
-            return Fmt_ISO_2048;
-         end if;
+         return Fmt_ISO_2048;
       end if;
    end Detect_Format;
 

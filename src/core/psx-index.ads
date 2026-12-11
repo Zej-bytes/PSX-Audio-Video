@@ -19,9 +19,12 @@ is
       Kind_Audio_CDDA,
       Kind_Image_TIM);
 
+   No_Parent_ID : constant Integer := -1;
+   subtype Item_Link_ID is Integer range No_Parent_ID .. Natural'Last;
+
    type Disc_Item is record
       ID               : Natural := 0;
-      Parent_ID        : Integer := -1; -- -1 = root / unreferenced
+      Parent_ID        : Item_Link_ID := No_Parent_ID; -- -1 = root / unreferenced
       Kind             : Item_Kind := Kind_ISO_File;
       Name             : String (1 .. Max_Item_Name) := (others => ' ');
       Name_Len         : Natural := 0;
@@ -81,7 +84,8 @@ is
    end record;
 
    procedure Init_Pipeline (P : out Claim_Pipeline)
-     with Global => null;
+     with Global  => null,
+          Depends => (P => null);
 
    --  Feed one parsed CD-ROM sector into the claim pipeline.
    --  Discovered items (TIMs immediately, or closed STR/XA streams on discontinuity)
@@ -93,31 +97,38 @@ is
       Raw_Sector    : Byte_Array;
       Catalog       : in out Disc_Item_Array;
       Catalog_Count : in out Natural)
-     with Global => null,
-          Pre    => Raw_Sector'First = 0
-                    and then Catalog'First = 0
-                    and then Catalog_Count <= Catalog'Length
-                    and then Parsed.Data_Offset <= Raw_Sector'Length
-                    and then Parsed.Data_Length <= Raw_Sector'Length - Parsed.Data_Offset,
-          Post   => Catalog_Count <= Catalog'Length;
+     with Global  => null,
+          Depends => (P             =>+ (Sector_Num, Parsed, Raw_Sector, Catalog, Catalog_Count),
+                      Catalog       =>+ (P, Sector_Num, Parsed, Raw_Sector, Catalog_Count),
+                      Catalog_Count =>+ (P, Sector_Num, Parsed, Raw_Sector, Catalog)),
+          Pre     => Raw_Sector'First = 0
+                     and then Catalog'First = 0
+                     and then Catalog_Count <= Catalog'Length
+                     and then Parsed.Data_Offset <= Raw_Sector'Length
+                     and then Parsed.Data_Length <= Raw_Sector'Length - Parsed.Data_Offset,
+          Post    => Catalog_Count <= Catalog'Length;
 
    --  Flush any still-open STR video or XA audio streams at end-of-disc.
    procedure Flush_Pipeline
      (P             : in out Claim_Pipeline;
       Catalog       : in out Disc_Item_Array;
       Catalog_Count : in out Natural)
-     with Global => null,
-          Pre    => Catalog'First = 0
-                    and then Catalog_Count <= Catalog'Length,
-          Post   => Catalog_Count <= Catalog'Length;
+     with Global  => null,
+          Depends => (P             =>+ (Catalog, Catalog_Count),
+                      Catalog       =>+ (P, Catalog_Count),
+                      Catalog_Count =>+ (P, Catalog)),
+          Pre     => Catalog'First = 0
+                     and then Catalog_Count <= Catalog'Length,
+          Post    => Catalog_Count <= Catalog'Length;
 
    --  Link child media items (STR, XA, TIM) to their enclosing ISO-9660 file
    --  items by sector range containment.
    procedure Link_Hierarchy
      (Catalog       : in out Disc_Item_Array;
       Catalog_Count : Natural)
-     with Global => null,
-          Pre    => Catalog'First = 0
-                    and then Catalog_Count <= Catalog'Length;
+     with Global  => null,
+          Depends => (Catalog =>+ Catalog_Count),
+          Pre     => Catalog'First = 0
+                     and then Catalog_Count <= Catalog'Length;
 
 end PSX.Index;

@@ -13,8 +13,8 @@ is
      with Global => null;
 
    function Max_Encoded_Size
-     (Width  : Image_Dim;
-      Height : Image_Dim;
+     (Width  : PSX.Image.Image_Dim;
+      Height : PSX.Image.Image_Dim;
       Mode   : PNG_Color_Mode) return Positive
    is
       BPP        : constant Positive := Bytes_Per_Pixel (Mode);
@@ -57,8 +57,8 @@ is
    end Append_Byte;
 
    procedure Encode
-     (Width      : Image_Dim;
-      Height     : Image_Dim;
+     (Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
       Mode       : PNG_Color_Mode;
       Pixels     : Byte_Array;
       Out_Buf    : out Byte_Array;

@@ -16,13 +16,15 @@ is
       Variant_Policenauts);
 
    function Variant_Short_Name (V : Video_Variant) return String
-     with Global => null,
-          Post   => Variant_Short_Name'Result'Length <= 16;
+     with Global  => null,
+          Depends => (Variant_Short_Name'Result => V),
+          Post    => Variant_Short_Name'Result'Length <= 16;
 
    --  Returns the quantization matrix appropriate for V (e.g. Serial Experiments Lain
    --  uses a custom matrix; standard PS1 titles use MDEC.Default_Quant_Matrix).
    function Variant_Quant_Matrix (V : Video_Variant) return Quant_Matrix
-     with Global => null;
+     with Global  => null,
+          Depends => (Variant_Quant_Matrix'Result => V);
 
    type Variant_Sector_Kind is
      (Sec_Not_Video,
@@ -50,9 +52,10 @@ is
    procedure Identify_Sector
      (Sector_Data : Byte_Array;
       Info        : out Variant_Sector_Info)
-     with Global => null,
-          Pre    => Sector_Data'First = 0,
-          Post   => Info.Payload_Offset <= Sector_Data'Length
-                    and then Info.Payload_Len <= Sector_Data'Length - Info.Payload_Offset;
+     with Global  => null,
+          Depends => (Info => Sector_Data),
+          Pre     => Sector_Data'First = 0,
+          Post    => Info.Payload_Offset <= Sector_Data'Length
+                     and then Info.Payload_Len <= Sector_Data'Length - Info.Payload_Offset;
 
 end PSX.Video.Variants;

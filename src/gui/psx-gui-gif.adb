@@ -1,6 +1,6 @@
-with Interfaces.C; use Interfaces.C;
-with Interfaces.C.Strings; use Interfaces.C.Strings;
+with Interfaces.C;
 with System;
+with System.Storage_Elements;
 with Ada.Directories;
 with Ada.Unchecked_Conversion;
 with PSX.IO.Files;
@@ -8,11 +8,16 @@ with Win32_Bindings; use Win32_Bindings;
 
 package body PSX.GUI.GIF is
 
+   package C renames Interfaces.C;
+   use type C.int;
    use type System.Address;
+   use type System.Storage_Elements.Integer_Address;
    use type PSX.IO.Files.Byte_Array_Access;
 
-   Resource_ID_Extracting_GIF : constant Unsigned_64 := 1000;
-   Default_Delay_Ms           : constant Unsigned_32 := 100;
+   Max_Prop_Bytes             : constant := 65_536;
+
+   Resource_ID_Extracting_GIF : constant Interfaces.Unsigned_64 := 1000;
+   Default_Delay_Ms           : constant Interfaces.Unsigned_32 := 100;
    Max_Tracked_Frames         : constant := 512;
 
    --  GDI+ FrameDimensionTime GUID: {6AEDBD6D-3FB5-418A-83A6-7F45229DC872}
@@ -22,10 +27,10 @@ package body PSX.GUI.GIF is
       Data3 => 16#418A#,
       Data4 => (16#83#, 16#A6#, 16#7F#, 16#45#, 16#22#, 16#9D#, 16#C8#, 16#72#));
 
-   type Delay_Array is array (0 .. Max_Tracked_Frames - 1) of Unsigned_32;
+   type Delay_Array is array (0 .. Max_Tracked_Frames - 1) of Interfaces.Unsigned_32;
 
    Gdiplus_Started : Boolean     := False;
-   Gdiplus_Token   : aliased Unsigned_64 := 0;
+   Gdiplus_Token   : aliased Interfaces.Unsigned_64 := 0;
    Backing_Stream  : aliased IStream := Null_Handle;
    Gif_Image       : aliased GpImage := Null_Handle;
    Gif_Width       : Natural     := 0;
@@ -35,13 +40,13 @@ package body PSX.GUI.GIF is
    Frame_Delays_Ms : Delay_Array := (others => Default_Delay_Ms);
    Bg_Brush        : HBRUSH      := Null_Handle;
 
-   procedure Discard (X : int) is
+   procedure Discard (X : C.int) is
       pragma Unreferenced (X);
    begin
       null;
    end Discard;
 
-   procedure Discard (X : Integer_32) is
+   procedure Discard (X : Interfaces.Integer_32) is
       pragma Unreferenced (X);
    begin
       null;
@@ -55,7 +60,7 @@ package body PSX.GUI.GIF is
 
    --  Release COM IStream via vtable slot 2 (IUnknown::Release)
    procedure Release_COM_Stream (S : in out IStream) is
-      type Release_Fn is access function (Self : IStream) return Unsigned_32
+      type Release_Fn is access function (Self : IStream) return Interfaces.Unsigned_32
         with Convention => Stdcall;
       type VTable_Array is array (0 .. 2) of System.Address
         with Convention => C;
@@ -63,7 +68,7 @@ package body PSX.GUI.GIF is
       type Object_Ptr is access all VTable_Ptr;
       function To_Obj is new Ada.Unchecked_Conversion (System.Address, Object_Ptr);
       function To_Rel is new Ada.Unchecked_Conversion (System.Address, Release_Fn);
-      Ref_Cnt : Unsigned_32;
+      Ref_Cnt : Interfaces.Unsigned_32;
       pragma Unreferenced (Ref_Cnt);
    begin
       if S /= Null_Handle then
@@ -89,15 +94,15 @@ package body PSX.GUI.GIF is
       H_Raw    : aliased UINT := 0;
       F_Cnt    : aliased UINT := 0;
       Prop_Sz  : aliased UINT := 0;
-      ARGB     : aliased Unsigned_32 := 16#FF07_0B14#;
-      R, G, B  : Unsigned_32;
+      ARGB     : aliased Interfaces.Unsigned_32 := 16#FF07_0B14#;
+      R, G, B  : Interfaces.Unsigned_32;
       Bg_Color : COLORREF;
    begin
       if Src_Addr = System.Null_Address or else Byte_Len = 0 then
          return;
       end if;
 
-      H_Mem := GlobalAlloc (GMEM_MOVEABLE, size_t (Byte_Len));
+      H_Mem := GlobalAlloc (GMEM_MOVEABLE, C.size_t (Byte_Len));
       if H_Mem = Null_Handle then
          return;
       end if;
@@ -151,9 +156,13 @@ package body PSX.GUI.GIF is
       --  Read per-frame delays (PropertyTagFrameDelay, units of 10 ms)
       Frame_Delays_Ms := (others => Default_Delay_Ms);
       G_St := GdipGetPropertyItemSize (Gif_Image, PropertyTagFrameDelay, Prop_Sz'Access);
-      if G_St = 0 and then Prop_Sz >= GpPropertyItem'Size / 8 then
+      if G_St = 0
+        and then Prop_Sz >= GpPropertyItem'Size / 8
+        and then Prop_Sz <= Max_Prop_Bytes
+      then
          declare
             Buf : aliased Byte_Array (0 .. Natural (Prop_Sz) - 1) := (others => 0);
+            for Buf'Alignment use 8;
          begin
             G_St := GdipGetPropertyItem
               (Gif_Image, PropertyTagFrameDelay, Prop_Sz, Buf (0)'Address);
@@ -162,25 +171,40 @@ package body PSX.GUI.GIF is
                   Item : GpPropertyItem;
                   for Item'Address use Buf (0)'Address;
                   pragma Import (Ada, Item);
+                  Buf_Start : constant System.Storage_Elements.Integer_Address :=
+                    System.Storage_Elements.To_Integer (Buf (0)'Address);
+                  Buf_End   : constant System.Storage_Elements.Integer_Address :=
+                    Buf_Start + System.Storage_Elements.Integer_Address (Buf'Length);
+                  Val_Addr  : constant System.Storage_Elements.Integer_Address :=
+                    System.Storage_Elements.To_Integer (Item.Value);
+                  Val_Len   : constant Natural :=
+                    (if Item.Length <= Prop_Sz then Natural (Item.Length) else 0);
                   Num_Delays : constant Natural :=
-                    Natural'Min (Natural (Item.Length) / 4,
+                    Natural'Min (Val_Len / 4,
                                  Natural'Min (Frame_Count, Max_Tracked_Frames));
                begin
-                  if Item.Value /= System.Null_Address and then Num_Delays > 0 then
+                  if Item.Value /= System.Null_Address
+                    and then Num_Delays > 0
+                    and then Val_Len >= 4
+                    and then Val_Addr >= Buf_Start
+                    and then Val_Addr <= Buf_End - System.Storage_Elements.Integer_Address (Val_Len)
+                    and then Val_Addr mod 4 = 0
+                  then
                      declare
-                        type U32_Arr is array (0 .. Num_Delays - 1) of Unsigned_32
+                        type U32_Arr is array (0 .. Num_Delays - 1) of Interfaces.Unsigned_32
                           with Convention => C;
                         Raw_D : U32_Arr;
                         for Raw_D'Address use Item.Value;
                         pragma Import (Ada, Raw_D);
-                        Ms : Unsigned_32;
+                        Ms : Interfaces.Unsigned_32;
                      begin
                         for I in 0 .. Num_Delays - 1 loop
-                           Ms := Raw_D (I) * 10;
-                           if Ms < 20 then
+                           if Raw_D (I) < 2 then
                               Ms := Default_Delay_Ms;
-                           elsif Ms > 2000 then
+                           elsif Raw_D (I) >= 200 then
                               Ms := 2000;
+                           else
+                              Ms := Raw_D (I) * 10;
                            end if;
                            Frame_Delays_Ms (I) := Ms;
                         end loop;
@@ -195,10 +219,10 @@ package body PSX.GUI.GIF is
       Current_Frame := 0;
       Discard (GdipImageSelectActiveFrame (Gif_Image, Frame_Dim_Time'Access, 0));
       if GdipBitmapGetPixel (Gif_Image, 0, 0, ARGB'Access) = 0 then
-         R := Shift_Right (ARGB, 16) and 16#FF#;
-         G := Shift_Right (ARGB, 8) and 16#FF#;
+         R := Interfaces.Shift_Right (ARGB, 16) and 16#FF#;
+         G := Interfaces.Shift_Right (ARGB, 8) and 16#FF#;
          B := ARGB and 16#FF#;
-         Bg_Color := R or Shift_Left (G, 8) or Shift_Left (B, 16);
+         Bg_Color := R or Interfaces.Shift_Left (G, 8) or Interfaces.Shift_Left (B, 16);
       else
          Bg_Color := 16#0014_0B07#; -- fallback midnight navy matching art
       end if;
@@ -210,16 +234,19 @@ package body PSX.GUI.GIF is
    end Load_From_Memory;
 
    function Exe_Directory return String is
-      Buf : aliased char_array (0 .. 519) := (others => nul);
+      Buf : aliased Win_WCHAR_Array (0 .. 4095) := (others => WCHAR_Nul);
       Len : DWORD;
    begin
-      Len := GetModuleFileNameA (Null_Handle, Buf (0)'Address, 512);
-      if Len = 0 then
+      Len := GetModuleFileNameW (Null_Handle, Buf (0)'Address, DWORD (Buf'Length));
+      if Len = 0 or else Len >= DWORD (Buf'Length) then
          return "";
       end if;
       declare
-         Full : constant String := To_Ada (Buf);
+         Full : constant String := Wide_To_UTF8 (Buf, Natural (Len));
       begin
+         if Full'Length = 0 then
+            return "";
+         end if;
          return Ada.Directories.Containing_Directory (Full);
       exception
          when others =>
@@ -236,7 +263,7 @@ package body PSX.GUI.GIF is
       end if;
       PSX.IO.Files.Read_Entire_File (Path, Data, St);
       if St = Ok and then Data /= null and then Data'Length > 0 then
-         Load_From_Memory (Data (0)'Address, Data'Length);
+         Load_From_Memory (Data (Data'First)'Address, Data'Length);
          PSX.IO.Files.Free_Bytes (Data);
          return Gif_Image /= Null_Handle;
       end if;
@@ -246,7 +273,7 @@ package body PSX.GUI.GIF is
 
    procedure Initialize is
       Input : aliased GdiplusStartupInput;
-      Inst  : constant HINSTANCE := GetModuleHandleA (Null_Ptr);
+      Inst  : constant HINSTANCE := GetModuleHandleW (System.Null_Address);
    begin
       if Gdiplus_Started then
          return;
@@ -257,15 +284,32 @@ package body PSX.GUI.GIF is
       end if;
       Gdiplus_Started := True;
 
-      --  1. Check optional external override next to psxdec_gui.exe: <exe_dir>\assets\extracting.gif
+      --  1. Check optional external overrides relative to psxdec_gui.exe:
+      --     <exe_dir>\assets\extracting.gif and <exe_dir>\..\assets\extracting.gif
       declare
          Dir : constant String := Exe_Directory;
       begin
-         if Dir'Length > 0
-           and then Try_Load_File
-             (Ada.Directories.Compose (Ada.Directories.Compose (Dir, "assets"), "extracting.gif"))
-         then
-            return;
+         if Dir'Length > 0 then
+            if Try_Load_File
+              (Ada.Directories.Compose (Ada.Directories.Compose (Dir, "assets"), "extracting.gif"))
+            then
+               return;
+            end if;
+            declare
+               Parent_Dir : constant String := Ada.Directories.Containing_Directory (Dir);
+            begin
+               if Parent_Dir'Length > 0
+                 and then Try_Load_File
+                   (Ada.Directories.Compose
+                      (Ada.Directories.Compose (Parent_Dir, "assets"), "extracting.gif"))
+               then
+                  return;
+               end if;
+            exception
+               when others =>
+                  --  rationale: exe at filesystem root has no parent directory; fall through to CWD/RCDATA
+                  null;
+            end;
          end if;
       end;
 
@@ -276,7 +320,7 @@ package body PSX.GUI.GIF is
 
       --  3. Fall back to embedded Win32 RCDATA resource (ID 1000) compiled into psxdec_gui.exe
       declare
-         Res_H : constant HRSRC := FindResourceA (Inst, Resource_ID_Extracting_GIF, RT_RCDATA);
+         Res_H : constant HRSRC := FindResourceW (Inst, Resource_ID_Extracting_GIF, RT_RCDATA);
          Mem_H : HGLOBAL;
          Ptr   : System.Address;
          Sz    : DWORD;
@@ -305,7 +349,7 @@ package body PSX.GUI.GIF is
       end if;
    end Reset_To_First_Frame;
 
-   function Current_Delay_Ms return Unsigned_32 is
+   function Current_Delay_Ms return Interfaces.Unsigned_32 is
    begin
       if Current_Frame < Max_Tracked_Frames then
          return Frame_Delays_Ms (Current_Frame);
@@ -314,7 +358,7 @@ package body PSX.GUI.GIF is
       end if;
    end Current_Delay_Ms;
 
-   procedure Advance_Frame (Next_Delay_Ms : out Unsigned_32) is
+   procedure Advance_Frame (Next_Delay_Ms : out Interfaces.Unsigned_32) is
    begin
       if not Is_Loaded or else Frame_Count <= 1 then
          Next_Delay_Ms := Default_Delay_Ms;
@@ -327,17 +371,17 @@ package body PSX.GUI.GIF is
    end Advance_Frame;
 
    procedure Paint_Centered (DC : HDC; Target : RECT) is
-      Pane_W  : constant int := int'Max (1, int (Target.Right - Target.Left));
-      Pane_H  : constant int := int'Max (1, int (Target.Bottom - Target.Top));
+      Pane_W  : constant C.int := C.int'Max (1, C.int (Target.Right - Target.Left));
+      Pane_H  : constant C.int := C.int'Max (1, C.int (Target.Bottom - Target.Top));
       Mem_DC  : HDC;
       Mem_Bmp : HBITMAP;
       Old_Obj : HGDIOBJ;
       Gfx     : aliased GpGraphics := Null_Handle;
       Fill_R  : aliased RECT := (Left => 0, Top => 0, Right => WIN_LONG (Pane_W), Bottom => WIN_LONG (Pane_H));
-      Draw_W  : int;
-      Draw_H  : int;
-      Draw_X  : int;
-      Draw_Y  : int;
+      Draw_W  : C.int;
+      Draw_H  : C.int;
+      Draw_X  : C.int;
+      Draw_Y  : C.int;
    begin
       if not Is_Loaded then
          return;
@@ -345,10 +389,10 @@ package body PSX.GUI.GIF is
 
       --  Aspect-ratio fit inside Pane_W x Pane_H
       Draw_W := Pane_W;
-      Draw_H := (Pane_W * int (Gif_Height)) / int (Gif_Width);
+      Draw_H := (Pane_W * C.int (Gif_Height)) / C.int (Gif_Width);
       if Draw_H > Pane_H then
          Draw_H := Pane_H;
-         Draw_W := (Pane_H * int (Gif_Width)) / int (Gif_Height);
+         Draw_W := (Pane_H * C.int (Gif_Width)) / C.int (Gif_Height);
       end if;
       Draw_X := (Pane_W - Draw_W) / 2;
       Draw_Y := (Pane_H - Draw_H) / 2;
@@ -379,7 +423,7 @@ package body PSX.GUI.GIF is
          Discard (GdipDeleteGraphics (Gfx));
       end if;
 
-      Discard (BitBlt (DC, int (Target.Left), int (Target.Top), Pane_W, Pane_H, Mem_DC, 0, 0, SRCCOPY));
+      Discard (BitBlt (DC, C.int (Target.Left), C.int (Target.Top), Pane_W, Pane_H, Mem_DC, 0, 0, SRCCOPY));
 
       Discard (SelectObject (Mem_DC, Old_Obj));
       Discard (DeleteObject (Mem_Bmp));

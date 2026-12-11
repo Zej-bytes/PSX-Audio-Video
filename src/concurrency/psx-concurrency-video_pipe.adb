@@ -1,9 +1,34 @@
+with Ada.Unchecked_Deallocation;
 with PSX.Concurrency.Ring_Buffer;
 with PSX.Concurrency.Reorder;
 
 package body PSX.Concurrency.Video_Pipe is
 
    use type PSX.IO.Files.Byte_Array_Access;
+
+   procedure Dealloc_Samples is new Ada.Unchecked_Deallocation (I16_Array, Sample_Array_Access);
+
+   procedure Free_Samples (Ptr : in out Sample_Array_Access) is
+   begin
+      if Ptr /= null then
+         Dealloc_Samples (Ptr);
+      end if;
+   end Free_Samples;
+
+   procedure Free_Job_Buffers (Job : in out Raw_Frame_Job) is
+   begin
+      PSX.IO.Files.Free_Bytes (Job.Payload);
+      Free_Samples (Job.Audio);
+      Job.Payload_Len := 0;
+      Job.Audio_Count := 0;
+   end Free_Job_Buffers;
+
+   procedure Free_Frame_Buffers (Frame : in out Decoded_Frame) is
+   begin
+      PSX.IO.Files.Free_Bytes (Frame.RGB);
+      Free_Samples (Frame.Audio);
+      Frame.Audio_Count := 0;
+   end Free_Frame_Buffers;
 
    package Job_Queue_Pkg is new PSX.Concurrency.Ring_Buffer
      (Element_Type => Raw_Frame_Job, Capacity => 32);
@@ -12,8 +37,7 @@ package body PSX.Concurrency.Video_Pipe is
      (Element_Type => Decoded_Frame, Window_Size => 64);
 
    procedure Run_Parallel_Decode
-     (Produce      : Frame_Producer_Access;
-      Consume      : Frame_Consumer_Access;
+     (Ctx          : in out Frame_Pipeline_Context'Class;
       Worker_Count : Positive := 4;
       Cancel       : Cancel_Token_Access := null;
       Progress     : Progress_Monitor_Access := null;
@@ -61,85 +85,171 @@ package body PSX.Concurrency.Video_Pipe is
       declare
          task type Decode_Worker;
          task body Decode_Worker is
-            Job : Raw_Frame_Job;
-            Got : Boolean;
-            Res : Decoded_Frame;
+            Job         : Raw_Frame_Job;
+            Got         : Boolean;
+            Put_Ok      : Boolean;
+            Res         : Decoded_Frame;
+            --  Persistent worker-local scratch buffers reused across frames to eliminate
+            --  multi-MB per-frame heap alloc/free contention on the hot decode path.
+            Scratch_Nat : PSX.IO.Files.Byte_Array_Access := null;
+            Scratch_A   : PSX.IO.Files.Byte_Array_Access := null;
+            Scratch_B   : PSX.IO.Files.Byte_Array_Access := null;
+
+            procedure Ensure_Scratch
+              (Buf      : in out PSX.IO.Files.Byte_Array_Access;
+               Need_Len : Positive)
+            is
+            begin
+               if Buf = null or else Buf'Length < Need_Len then
+                  PSX.IO.Files.Free_Bytes (Buf);
+                  Buf := new Byte_Array (0 .. Need_Len - 1);
+               end if;
+            end Ensure_Scratch;
          begin
             loop
                In_Q.Pop (Job, Got);
                exit when not Got;
 
-               Res := (Seq    => Job.Seq,
-                       Width  => Job.Width,
-                       Height => Job.Height,
-                       RGB    => null,
-                       Status => Ok);
+               Res := (Seq         => Job.Seq,
+                       Width       => Job.Width,
+                       Height      => Job.Height,
+                       RGB         => null,
+                       Audio       => null,
+                       Audio_Count => 0,
+                       Audio_Only  => Job.Audio_Only,
+                       Status      => Ok);
 
                if Is_Cancelled then
-                  PSX.IO.Files.Free_Bytes (Job.Payload);
+                  Free_Job_Buffers (Job);
                   Res.Status := Cancelled;
-                  Reord.Put (Job.Seq, Res);
-               elsif Job.Payload = null or else Job.Payload_Len = 0 then
+                  Reord.Put (Job.Seq, Res, Put_Ok);
+                  if Put_Ok then
+                     Res.RGB   := null;
+                     Res.Audio := null;
+                  else
+                     Free_Frame_Buffers (Res);
+                  end if;
+               elsif Job.Audio_Only then
                   PSX.IO.Files.Free_Bytes (Job.Payload);
+                  Res.Audio       := Job.Audio;
+                  Res.Audio_Count := Job.Audio_Count;
+                  Job.Audio       := null;
+                  Job.Audio_Count := 0;
+                  Reord.Put (Job.Seq, Res, Put_Ok);
+                  if Put_Ok then
+                     Res.RGB   := null;
+                     Res.Audio := null;
+                  else
+                     Free_Frame_Buffers (Res);
+                     exit;
+                  end if;
+               elsif Job.Payload = null
+                 or else Job.Payload_Len = 0
+                 or else Job.Payload'First /= 0
+                 or else Job.Payload_Len > Job.Payload'Length
+               then
+                  Free_Job_Buffers (Job);
                   Res.Status := Truncated_Input;
-                  Reord.Put (Job.Seq, Res);
+                  Reord.Put (Job.Seq, Res, Put_Ok);
+                  if Put_Ok then
+                     Res.RGB   := null;
+                     Res.Audio := null;
+                  else
+                     Free_Frame_Buffers (Res);
+                     exit;
+                  end if;
                else
+                  Res.Audio       := Job.Audio;
+                  Res.Audio_Count := Job.Audio_Count;
+                  Job.Audio       := null;
+                  Job.Audio_Count := 0;
                   declare
-                     Nat_RGB : PSX.IO.Files.Byte_Array_Access :=
-                       new Byte_Array (0 .. Job.Width * Job.Height * 3 - 1);
+                     Nat_Len    : constant Positive := Job.Width * Job.Height * 3;
+                     Do_Enhance : constant Boolean  := PSX.Video.Enhance.Is_Enabled (Job.Enhance);
                   begin
-                     PSX.Video.BS.Decode_Bitstream_RGB24
-                       (Bitstream_Data => Job.Payload.all,
-                        Start_Offset   => 0,
-                        Byte_Len       => Job.Payload_Len,
-                        Header         => Job.Header,
-                        Width          => Job.Width,
-                        Height         => Job.Height,
-                        Q_Matrix       => Job.Q_Matrix,
-                        Chroma_Mode    => Job.Chroma_Mode,
-                        RGB_Out        => Nat_RGB.all,
-                        Status         => Res.Status);
-                     PSX.IO.Files.Free_Bytes (Job.Payload);
+                     if Do_Enhance then
+                        Ensure_Scratch (Scratch_Nat, Nat_Len);
+                        PSX.Video.BS.Decode_Bitstream_RGB24
+                          (Bitstream_Data => Job.Payload.all,
+                           Start_Offset   => 0,
+                           Byte_Len       => Job.Payload_Len,
+                           Header         => Job.Header,
+                           Width          => Job.Width,
+                           Height         => Job.Height,
+                           Q_Matrix       => Job.Q_Matrix,
+                           Chroma_Mode    => Job.Chroma_Mode,
+                           RGB_Out        => Scratch_Nat (0 .. Nat_Len - 1),
+                           Status         => Res.Status);
+                        PSX.IO.Files.Free_Bytes (Job.Payload);
 
-                     if Res.Status = Ok and then PSX.Video.Enhance.Is_Enabled (Job.Enhance) then
-                        declare
-                           Out_W   : constant PSX.Image.Image_Dim :=
-                             PSX.Video.Enhance.Output_Width (Job.Width, Job.Enhance.Scale);
-                           Out_H   : constant PSX.Image.Image_Dim :=
-                             PSX.Video.Enhance.Output_Height (Job.Height, Job.Enhance.Scale);
-                           Out_Len : constant Natural := Out_W * Out_H * 3;
-                           Work_A  : PSX.IO.Files.Byte_Array_Access :=
-                             new Byte_Array (0 .. Out_Len - 1);
-                           Work_B  : PSX.IO.Files.Byte_Array_Access :=
-                             new Byte_Array (0 .. Out_Len - 1);
-                        begin
-                           Res.Width  := Out_W;
-                           Res.Height := Out_H;
-                           Res.RGB    := new Byte_Array (0 .. Out_Len - 1);
-                           PSX.Video.Enhance.Enhance_RGB24
-                             (Src_W   => Job.Width,
-                              Src_H   => Job.Height,
-                              Opts    => Job.Enhance,
-                              Src_RGB => Nat_RGB.all,
-                              Work_A  => Work_A.all,
-                              Work_B  => Work_B.all,
-                              Dst_RGB => Res.RGB.all);
-                           PSX.IO.Files.Free_Bytes (Work_A);
-                           PSX.IO.Files.Free_Bytes (Work_B);
-                           PSX.IO.Files.Free_Bytes (Nat_RGB);
-                        end;
+                        if Res.Status = Ok then
+                           declare
+                              Out_W   : constant PSX.Image.Image_Dim :=
+                                PSX.Video.Enhance.Output_Width (Job.Width, Job.Enhance.Scale);
+                              Out_H   : constant PSX.Image.Image_Dim :=
+                                PSX.Video.Enhance.Output_Height (Job.Height, Job.Enhance.Scale);
+                              Out_Len : constant Positive := Out_W * Out_H * 3;
+                           begin
+                              Ensure_Scratch (Scratch_A, Out_Len);
+                              Ensure_Scratch (Scratch_B, Out_Len);
+                              Res.Width  := Out_W;
+                              Res.Height := Out_H;
+                              Res.RGB    := new Byte_Array (0 .. Out_Len - 1);
+                              PSX.Video.Enhance.Enhance_RGB24
+                                (Src_W   => Job.Width,
+                                 Src_H   => Job.Height,
+                                 Opts    => Job.Enhance,
+                                 Src_RGB => Scratch_Nat (0 .. Nat_Len - 1),
+                                 Work_A  => Scratch_A (0 .. Out_Len - 1),
+                                 Work_B  => Scratch_B (0 .. Out_Len - 1),
+                                 Dst_RGB => Res.RGB.all);
+                           end;
+                        end if;
                      else
                         Res.Width  := Job.Width;
                         Res.Height := Job.Height;
-                        Res.RGB    := Nat_RGB;
+                        Res.RGB    := new Byte_Array (0 .. Nat_Len - 1);
+                        PSX.Video.BS.Decode_Bitstream_RGB24
+                          (Bitstream_Data => Job.Payload.all,
+                           Start_Offset   => 0,
+                           Byte_Len       => Job.Payload_Len,
+                           Header         => Job.Header,
+                           Width          => Job.Width,
+                           Height         => Job.Height,
+                           Q_Matrix       => Job.Q_Matrix,
+                           Chroma_Mode    => Job.Chroma_Mode,
+                           RGB_Out        => Res.RGB.all,
+                           Status         => Res.Status);
+                        PSX.IO.Files.Free_Bytes (Job.Payload);
                      end if;
+                  exception
+                     when others =>
+                        Free_Job_Buffers (Job);
+                        Free_Frame_Buffers (Res);
+                        raise;
                   end;
-                  Reord.Put (Job.Seq, Res);
+
+                  Reord.Put (Job.Seq, Res, Put_Ok);
+                  if Put_Ok then
+                     Res.RGB   := null;
+                     Res.Audio := null;
+                  else
+                     Free_Frame_Buffers (Res);
+                     exit;
+                  end if;
                end if;
             end loop;
+
+            PSX.IO.Files.Free_Bytes (Scratch_Nat);
+            PSX.IO.Files.Free_Bytes (Scratch_A);
+            PSX.IO.Files.Free_Bytes (Scratch_B);
          exception
             when others =>
-               PSX.IO.Files.Free_Bytes (Job.Payload);
+               PSX.IO.Files.Free_Bytes (Scratch_Nat);
+               PSX.IO.Files.Free_Bytes (Scratch_A);
+               PSX.IO.Files.Free_Bytes (Scratch_B);
+               Free_Job_Buffers (Job);
+               Free_Frame_Buffers (Res);
                Shared_State.Record_Error (IO_Error);
                In_Q.Abort_All;
                Reord.Abort_All;
@@ -157,7 +267,7 @@ package body PSX.Concurrency.Video_Pipe is
                exit when not Got;
 
                if Is_Cancelled then
-                  PSX.IO.Files.Free_Bytes (Frame.RGB);
+                  Free_Frame_Buffers (Frame);
                   Shared_State.Record_Error (Cancelled);
                   In_Q.Abort_All;
                   Reord.Abort_All;
@@ -166,24 +276,27 @@ package body PSX.Concurrency.Video_Pipe is
 
                if Frame.Status /= Ok then
                   Shared_State.Record_Error (Frame.Status);
-               elsif Consume /= null then
-                  Consume (Frame, C_St);
+                  Free_Frame_Buffers (Frame);
+               else
+                  Consume_Frame (Ctx, Frame, C_St);
+                  Free_Frame_Buffers (Frame);
                   if C_St /= Ok then
                      Shared_State.Record_Error (C_St);
                      In_Q.Abort_All;
                      Reord.Abort_All;
+                     exit;
                   end if;
-               end if;
-
-               PSX.IO.Files.Free_Bytes (Frame.RGB);
-               Shared_State.Inc_Done;
-               if Progress /= null then
-                  Progress.Advance (1);
+                  if not Frame.Audio_Only then
+                     Shared_State.Inc_Done;
+                     if Progress /= null then
+                        Progress.Advance (1);
+                     end if;
+                  end if;
                end if;
             end loop;
          exception
             when others =>
-               PSX.IO.Files.Free_Bytes (Frame.RGB);
+               Free_Frame_Buffers (Frame);
                Shared_State.Record_Error (IO_Error);
                In_Q.Abort_All;
                Reord.Abort_All;
@@ -194,6 +307,7 @@ package body PSX.Concurrency.Video_Pipe is
          Seq_Num  : Natural := 0;
          Job      : Raw_Frame_Job;
          Has_More : Boolean;
+         Prod_St  : Status_Code;
          Acc      : Boolean;
       begin
          loop
@@ -205,15 +319,22 @@ package body PSX.Concurrency.Video_Pipe is
             end if;
 
             Job := (others => <>);
-            Produce (Job, Has_More);
+            Produce_Frame (Ctx, Job, Has_More, Prod_St);
+            if Prod_St /= Ok then
+               Free_Job_Buffers (Job);
+               Shared_State.Record_Error (Prod_St);
+               In_Q.Abort_All;
+               Reord.Abort_All;
+               exit;
+            end if;
             if not Has_More then
-               PSX.IO.Files.Free_Bytes (Job.Payload);
+               Free_Job_Buffers (Job);
                exit;
             end if;
 
             Reord.Acquire_Credit (Acc);
             if not Acc then
-               PSX.IO.Files.Free_Bytes (Job.Payload);
+               Free_Job_Buffers (Job);
                exit;
             end if;
 
@@ -221,17 +342,43 @@ package body PSX.Concurrency.Video_Pipe is
             Seq_Num := Seq_Num + 1;
 
             In_Q.Push (Job, Acc);
-            if not Acc then
-               PSX.IO.Files.Free_Bytes (Job.Payload);
+            if Acc then
+               Job.Payload := null;
+               Job.Audio   := null;
+            else
+               Free_Job_Buffers (Job);
                exit;
             end if;
          end loop;
 
          In_Q.Close;
          Reord.Close;
+      exception
+         when others =>
+            Free_Job_Buffers (Job);
+            Shared_State.Record_Error (IO_Error);
+            In_Q.Abort_All;
+            Reord.Abort_All;
       end;
 
-      --  All Workers and Writer_Task have joined cleanly here!
+      --  All Workers and Writer_Task have joined; drain any unconsumed buffers.
+      declare
+         Drain_Job : Raw_Frame_Job;
+         Drain_Frm : Decoded_Frame;
+         Got_Left  : Boolean;
+      begin
+         loop
+            In_Q.Drain_Unconsumed (Drain_Job, Got_Left);
+            exit when not Got_Left;
+            Free_Job_Buffers (Drain_Job);
+         end loop;
+         loop
+            Reord.Drain_Unconsumed (Drain_Frm, Got_Left);
+            exit when not Got_Left;
+            Free_Frame_Buffers (Drain_Frm);
+         end loop;
+      end;
+
       Frames_Done := Shared_State.Total_Done;
       Status      := Shared_State.Final_Status;
    end Run_Parallel_Decode;
