@@ -30,14 +30,15 @@ package PSX.Concurrency.Video_Pipe is
 
    --  Decoded RGB24 frame emitted strictly in sequence order 0, 1, 2, ...
    type Decoded_Frame is record
-      Seq         : Natural := 0;
-      Width       : PSX.Image.Image_Dim := 320;
-      Height      : PSX.Image.Image_Dim := 240;
-      RGB         : PSX.IO.Files.Byte_Array_Access := null;
-      Audio       : Sample_Array_Access := null;
-      Audio_Count : Natural := 0;
-      Audio_Only  : Boolean := False;
-      Status      : Status_Code := Ok;
+      Seq              : Natural := 0;
+      Width            : PSX.Image.Image_Dim := 320;
+      Height           : PSX.Image.Image_Dim := 240;
+      RGB              : PSX.IO.Files.Byte_Array_Access := null;
+      Audio            : Sample_Array_Access := null;
+      Audio_Count      : Natural := 0;
+      Audio_Only       : Boolean := False;
+      Temporal_Denoise : Boolean := False;
+      Status           : Status_Code := Ok;
    end record;
 
    procedure Free_Job_Buffers (Job : in out Raw_Frame_Job);

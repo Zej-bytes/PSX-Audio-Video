@@ -43,6 +43,31 @@ package body PSX.App.Controller is
       end if;
    end Free_PCM;
 
+   type PCM24_Array_Access is access I32_Array;
+   procedure Dealloc_PCM24 is new Ada.Unchecked_Deallocation (I32_Array, PCM24_Array_Access);
+
+   procedure Free_PCM24 (Ptr : in out PCM24_Array_Access) is
+   begin
+      if Ptr /= null then
+         Dealloc_PCM24 (Ptr);
+      end if;
+   end Free_PCM24;
+
+   function Trim_VAG_Name (Raw : String) return String is
+      Last : Natural := Raw'First - 1;
+   begin
+      for I in Raw'Range loop
+         exit when Raw (I) = ASCII.NUL;
+         if Raw (I) /= ' ' then
+            Last := I;
+         end if;
+      end loop;
+      if Last < Raw'First then
+         return "";
+      end if;
+      return Raw (Raw'First .. Last);
+   end Trim_VAG_Name;
+
    function Zero_Pad (N : Natural; Width : Positive) return String is
       S : constant String := Ada.Strings.Fixed.Trim (Natural'Image (N), Ada.Strings.Both);
    begin
@@ -146,11 +171,12 @@ package body PSX.App.Controller is
      (RGB_Ptr : in out PSX.IO.Files.Byte_Array_Access;
       Width   : in out Natural;
       Height  : in out Natural;
-      Opts    : PSX.Video.Enhance.Video_Enhance_Options)
+      Opts    : PSX.Video.Enhance.Video_Enhance_Options;
+      Q_Scale : PSX.Video.Enhance.Quant_Hint := 8)
    is
    begin
       if RGB_Ptr = null
-        or else not PSX.Video.Enhance.Is_Enabled (Opts)
+        or else not PSX.Video.Enhance.Is_Spatial_Enabled (Opts)
         or else Width < 16 or else Width > PSX.Video.Max_Video_Width
         or else Height < 16 or else Height > PSX.Video.Max_Video_Height
         or else RGB_Ptr'First /= 0
@@ -163,16 +189,17 @@ package body PSX.App.Controller is
          Src_W   : constant PSX.Video.Video_Width  := Width;
          Src_H   : constant PSX.Video.Video_Height := Height;
          Out_W   : constant PSX.Image.Image_Dim    :=
-           PSX.Video.Enhance.Output_Width (Src_W, Opts.Scale);
+           PSX.Video.Enhance.Output_Width (Src_W, Src_H, Opts);
          Out_H   : constant PSX.Image.Image_Dim    :=
-           PSX.Video.Enhance.Output_Height (Src_H, Opts.Scale);
-         Out_Len : constant Natural := Out_W * Out_H * 3;
+           PSX.Video.Enhance.Output_Height (Src_W, Src_H, Opts);
+         Out_Len : constant Positive := Out_W * Out_H * 3;
+         Scr_Len : constant Positive := PSX.Video.Enhance.Scratch_Bytes (Src_W, Src_H, Opts);
          Work_A  : PSX.IO.Files.Byte_Array_Access := null;
          Work_B  : PSX.IO.Files.Byte_Array_Access := null;
          Out_Buf : PSX.IO.Files.Byte_Array_Access := null;
       begin
          Work_A  := new Byte_Array (0 .. Out_Len - 1);
-         Work_B  := new Byte_Array (0 .. Out_Len - 1);
+         Work_B  := new Byte_Array (0 .. Scr_Len - 1);
          Out_Buf := new Byte_Array (0 .. Out_Len - 1);
          PSX.Video.Enhance.Enhance_RGB24
            (Src_W   => Src_W,
@@ -181,7 +208,8 @@ package body PSX.App.Controller is
             Src_RGB => RGB_Ptr.all,
             Work_A  => Work_A.all,
             Work_B  => Work_B.all,
-            Dst_RGB => Out_Buf.all);
+            Dst_RGB => Out_Buf.all,
+            Q_Scale => Q_Scale);
          PSX.IO.Files.Free_Bytes (Work_A);
          PSX.IO.Files.Free_Bytes (Work_B);
          PSX.IO.Files.Free_Bytes (RGB_Ptr);
@@ -227,6 +255,16 @@ package body PSX.App.Controller is
       end if;
 
       PSX.Audio.Enhance.Init_Processor (Proc, Sample_Rate, Channels, Opts);
+      if Opts.Normalize then
+         declare
+            Meter : PSX.Audio.Enhance.LUFS_Meter_State;
+         begin
+            PSX.Audio.Enhance.Init_LUFS_Meter (Meter, Sample_Rate, Channels);
+            PSX.Audio.Enhance.Feed_LUFS_Chunk (Meter, PCM_Ptr.all, Sample_Count);
+            PSX.Audio.Enhance.Set_Gain_Q14
+              (Proc, PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (Meter));
+         end;
+      end if;
       Max_Main := PSX.Audio.Enhance.Max_Output_Samples (Sample_Count, Sample_Rate, Dst_Rate, Channels);
       Max_Flsh := PSX.Audio.Enhance.Max_Flush_Samples (Sample_Rate, Dst_Rate, Channels);
 
@@ -531,8 +569,10 @@ package body PSX.App.Controller is
       PSX.IO.Disc.Close (D);
       if Status /= Ok then
          PSX.IO.Files.Free_Bytes (RGB_Out);
-      elsif PSX.Video.Enhance.Is_Enabled (Enhance) then
-         Apply_Video_Enhance_Buffer (RGB_Out, Width, Height, Enhance);
+      elsif PSX.Video.Enhance.Is_Spatial_Enabled (Enhance) then
+         Apply_Video_Enhance_Buffer
+           (RGB_Out, Width, Height, Enhance,
+            Q_Scale => PSX.Video.Enhance.Quant_Hint (Active_Hdr.Q_Scale));
       end if;
    exception
       when others =>
@@ -543,18 +583,20 @@ package body PSX.App.Controller is
    end Preview_Video_Frame_From_Disc;
 
    procedure Resolve_CDDA_Track
-     (Disc_Path  : String;
-      Track_Num  : Natural;
-      Track_File : out Unbounded_String;
-      Start_Byte : out U64;
-      End_Byte   : out U64;
-      Status     : out Status_Code)
+     (Disc_Path        : String;
+      Track_Num        : Natural;
+      Track_File       : out Unbounded_String;
+      Start_Byte       : out U64;
+      End_Byte         : out U64;
+      Has_Pre_Emphasis : out Boolean;
+      Status           : out Status_Code)
    is
       D : PSX.IO.Disc.Disc_Reader;
    begin
-      Track_File := Null_Unbounded_String;
-      Start_Byte := 0;
-      End_Byte   := 0;
+      Track_File       := Null_Unbounded_String;
+      Start_Byte       := 0;
+      End_Byte         := 0;
+      Has_Pre_Emphasis := False;
       PSX.IO.Disc.Open (D, Disc_Path, Status);
       if Status /= Ok then
          return;
@@ -568,8 +610,9 @@ package body PSX.App.Controller is
                   Trk_Path : constant String := To_String (Trk.Data_File);
                   Up_Path  : constant String := Ada.Characters.Handling.To_Upper (Trk_Path);
                begin
-                  Track_File := Trk.Data_File;
-                  Start_Byte := U64 (Trk.Start_LBA) * 2352;
+                  Track_File       := Trk.Data_File;
+                  Start_Byte       := U64 (Trk.Start_LBA) * 2352;
+                  Has_Pre_Emphasis := Trk.Has_Pre_Emphasis;
                   if Trk_Path'Length > 0 and then Ada.Directories.Exists (Trk_Path) then
                      End_Byte := U64 (Ada.Directories.Size (Trk_Path));
                      for N in 1 .. PSX.IO.Disc.Track_Count (D) loop
@@ -636,21 +679,27 @@ package body PSX.App.Controller is
       if Item.Kind = PSX.Index.Kind_Audio_CDDA then
          declare
             package SIO renames Ada.Streams.Stream_IO;
-            Trk_Path  : Unbounded_String;
-            Start_Off : U64;
-            End_Off   : U64;
-            F         : SIO.File_Type;
-            Avail_B   : U64;
+            Trk_Path   : Unbounded_String;
+            Start_Off  : U64;
+            End_Off    : U64;
+            Pre_Emph   : Boolean := False;
+            Eff_Enh    : PSX.Audio.Enhance.Audio_Enhance_Options := Enhance;
+            F          : SIO.File_Type;
+            Avail_B    : U64;
             --  Preview up to 30 seconds of stereo 44.1kHz 16-bit PCM (~5.29 MB)
-            Max_Prev  : constant U64 := 30 * 44100 * 4;
-            Read_B    : Natural;
-            Chunk_Max : constant := 4096;
-            SEA       : Ada.Streams.Stream_Element_Array (1 .. Chunk_Max);
-            Last      : Ada.Streams.Stream_Element_Offset;
-            Pos_B     : Natural := 0;
-            Raw_Pair  : Byte_Array (0 .. 1);
+            Max_Prev   : constant U64 := 30 * 44100 * 4;
+            Read_B     : Natural;
+            Chunk_Max  : constant := 4096;
+            SEA        : Ada.Streams.Stream_Element_Array (1 .. Chunk_Max);
+            Last       : Ada.Streams.Stream_Element_Offset;
+            Pos_B      : Natural := 0;
+            Raw_Pair   : Byte_Array (0 .. 1);
          begin
-            Resolve_CDDA_Track (Disc_Path, Item.CDDA_Track, Trk_Path, Start_Off, End_Off, Status);
+            Resolve_CDDA_Track
+              (Disc_Path, Item.CDDA_Track, Trk_Path, Start_Off, End_Off, Pre_Emph, Status);
+            if Pre_Emph then
+               Eff_Enh.De_Emphasis := True;
+            end if;
             if Status /= Ok or else not Ada.Directories.Exists (To_String (Trk_Path)) then
                Status := IO_Error;
                return;
@@ -696,8 +745,8 @@ package body PSX.App.Controller is
             Channels     := 2;
             Sample_Count := Pos_B / 2;
             Status       := Ok;
-            if PSX.Audio.Enhance.Is_Enabled (Enhance) then
-               Apply_Audio_Enhance_Buffer (PCM_Out, Sample_Count, Sample_Rate, Channels, Enhance, Status);
+            if PSX.Audio.Enhance.Is_Enabled (Eff_Enh) then
+               Apply_Audio_Enhance_Buffer (PCM_Out, Sample_Count, Sample_Rate, Channels, Eff_Enh, Status);
             end if;
             return;
          exception
@@ -795,8 +844,10 @@ package body PSX.App.Controller is
       Opts        : Export_Options;
       Out_Base    : Unbounded_String := Null_Unbounded_String;
       AVI         : PSX.IO.Files.AVI_Writer;
+      Y4M         : PSX.IO.Files.Y4M_Writer;
       WAV         : PSX.IO.Files.WAV_Writer;
       AVI_Opened  : Boolean := False;
+      Y4M_Opened  : Boolean := False;
       WAV_Opened  : Boolean := False;
       Has_Audio   : Boolean := False;
       Audio_Kind  : Video_Audio_Kind := Aud_None;
@@ -862,10 +913,31 @@ package body PSX.App.Controller is
       Count   : Natural;
       Status  : out Status_Code)
    is
-      Out_Buf : PCM_Array_Access := null;
+      Out_Buf   : PCM_Array_Access := null;
+      Out_Buf24 : PCM24_Array_Access := null;
+      Use_24    : constant Boolean :=
+        Ctx.Opts.Video_Fmt /= Video_AVI_RGB24 and then Ctx.Opts.Audio_Enh.Bits_24;
    begin
       Status := Ok;
       if Count = 0 then
+         return;
+      end if;
+
+      if Use_24 then
+         declare
+            Max_Out : constant Natural :=
+              PSX.Audio.Enhance.Max_Output_Samples
+                (Count, Ctx.Audio_Proc.Src_Rate, Ctx.Audio_Proc.Dst_Rate, Ctx.Audio_Proc.Channels);
+            Got_Out : Natural := 0;
+         begin
+            Out_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_Out) - 1);
+            PSX.Audio.Enhance.Process_Chunk_24
+              (Ctx.Audio_Proc, Samples, Count, Out_Buf24.all, Got_Out, Status);
+            if Status = Ok and then Got_Out > 0 then
+               PSX.IO.Files.Write_WAV_Samples_24 (Ctx.WAV, Out_Buf24.all, Got_Out, Status);
+            end if;
+            Free_PCM24 (Out_Buf24);
+         end;
          return;
       end if;
 
@@ -899,6 +971,7 @@ package body PSX.App.Controller is
    exception
       when others =>
          Free_PCM (Out_Buf);
+         Free_PCM24 (Out_Buf24);
          Status := IO_Error;
    end Write_STR_Audio_Samples;
 
@@ -1161,6 +1234,12 @@ package body PSX.App.Controller is
             Write_RGB_Image
               (Base & "_f" & Zero_Pad (Frame.Seq, 5) & ".bmp",
                Frame.Width, Frame.Height, Frame.RGB.all, Image_BMP, Status);
+         when Video_Y4M =>
+            if Frame.Width /= Ctx.AVI_W or else Frame.Height /= Ctx.AVI_H then
+               Status := Invalid_Format;
+               return;
+            end if;
+            PSX.IO.Files.Write_Y4M_Frame_RGB24 (Ctx.Y4M, Frame.RGB.all, Status);
       end case;
    exception
       when others =>
@@ -1322,9 +1401,9 @@ package body PSX.App.Controller is
            (if Probed_Dims then Probed_H
             else PSX.Video.Video_Height (Natural'Min (PSX.Video.Max_Video_Height, Natural'Max (16, Item.Height))));
          Out_W    : constant PSX.Image.Image_Dim :=
-           PSX.Video.Enhance.Output_Width (Nat_W, Opts.Video_Enh.Scale);
+           PSX.Video.Enhance.Output_Width (Nat_W, Nat_H, Opts.Video_Enh);
          Out_H    : constant PSX.Image.Image_Dim :=
-           PSX.Video.Enhance.Output_Height (Nat_H, Opts.Video_Enh.Scale);
+           PSX.Video.Enhance.Output_Height (Nat_W, Nat_H, Opts.Video_Enh);
          Eff_Rate : constant PSX.Audio.Sample_Rate_Hz :=
            PSX.Audio.Enhance.Effective_Sample_Rate (Aud_Rate, Opts.Audio_Enh.Target_Rate);
          Est_Frame_Bytes : constant U64 :=
@@ -1354,13 +1433,38 @@ package body PSX.App.Controller is
                return;
             end if;
             Ctx.AVI_Opened := True;
-         elsif Ctx.Has_Audio then
-            PSX.IO.Files.Open_WAV (Ctx.WAV, Base & ".wav", Eff_Rate, Aud_Ch, Status);
-            if Status /= Ok then
-               PSX.IO.Disc.Close (Ctx.Disc);
-               return;
+         else
+            --  Non-AVI export: optional Y4M video stream + companion WAV audio
+            case Opts.Video_Fmt is
+               when Video_Y4M =>
+                  PSX.IO.Files.Open_Y4M
+                    (Ctx.Y4M, Base & ".y4m", Out_W, Out_H, Item.FPS_Num, Item.FPS_Den, Status);
+                  if Status /= Ok then
+                     PSX.IO.Disc.Close (Ctx.Disc);
+                     return;
+                  end if;
+                  Ctx.Y4M_Opened := True;
+               when others =>
+                  null;
+            end case;
+            if Ctx.Has_Audio then
+               PSX.IO.Files.Open_WAV
+                 (Ctx.WAV, Base & ".wav", Eff_Rate, Aud_Ch, Status,
+                  Bits_Per_Sample => (if Opts.Audio_Enh.Bits_24 then 24 else 16));
+               if Status /= Ok then
+                  if Ctx.Y4M_Opened then
+                     PSX.IO.Files.Close_Y4M (Ctx.Y4M, Close_St);
+                     Ctx.Y4M_Opened := False;
+                  end if;
+                  PSX.IO.Disc.Close (Ctx.Disc);
+                  return;
+               end if;
+               if PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+                  PSX.IO.Files.Set_WAV_Metadata
+                    (Ctx.WAV, PSX.IO.Index_File.Item_Display_Name (Item), "PSX-Audio-Video", "");
+               end if;
+               Ctx.WAV_Opened := True;
             end if;
-            Ctx.WAV_Opened := True;
          end if;
       end;
 
@@ -1374,32 +1478,45 @@ package body PSX.App.Controller is
          Status       => Status);
       pragma Unreferenced (Frames_Out);
 
-      --  Flush any buffered resampler lookahead frames before closing audio/AVI
+      --  Flush any buffered resampler/limiter lookahead frames before closing audio/AVI
       if Status = Ok and then Ctx.Has_Audio and then PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
          declare
-            Max_F : constant Natural :=
+            Max_F   : constant Natural :=
               PSX.Audio.Enhance.Max_Flush_Samples
                 (Ctx.Audio_Proc.Src_Rate, Ctx.Audio_Proc.Dst_Rate, Ctx.Audio_Proc.Channels);
-            F_Buf : PCM_Array_Access := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
-            F_Cnt : Natural := 0;
-            F_St  : Status_Code;
+            Use_24  : constant Boolean := Ctx.WAV_Opened and then Opts.Audio_Enh.Bits_24;
+            F_Buf   : PCM_Array_Access := null;
+            F_Buf24 : PCM24_Array_Access := null;
+            F_Cnt   : Natural := 0;
+            F_St    : Status_Code := Ok;
          begin
             begin
-               PSX.Audio.Enhance.Flush_Processor (Ctx.Audio_Proc, F_Buf.all, F_Cnt, F_St);
-               if F_St = Ok and then F_Cnt > 0 then
-                  if Ctx.AVI_Opened then
-                     PSX.IO.Files.Write_AVI_Audio_PCM16 (Ctx.AVI, F_Buf.all, F_Cnt, F_St);
-                  elsif Ctx.WAV_Opened then
-                     PSX.IO.Files.Write_WAV_Samples (Ctx.WAV, F_Buf.all, F_Cnt, F_St);
+               if Use_24 then
+                  F_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_F) - 1);
+                  PSX.Audio.Enhance.Flush_Processor_24 (Ctx.Audio_Proc, F_Buf24.all, F_Cnt, F_St);
+                  if F_St = Ok and then F_Cnt > 0 then
+                     PSX.IO.Files.Write_WAV_Samples_24 (Ctx.WAV, F_Buf24.all, F_Cnt, F_St);
+                  end if;
+               else
+                  F_Buf := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
+                  PSX.Audio.Enhance.Flush_Processor (Ctx.Audio_Proc, F_Buf.all, F_Cnt, F_St);
+                  if F_St = Ok and then F_Cnt > 0 then
+                     if Ctx.AVI_Opened then
+                        PSX.IO.Files.Write_AVI_Audio_PCM16 (Ctx.AVI, F_Buf.all, F_Cnt, F_St);
+                     elsif Ctx.WAV_Opened then
+                        PSX.IO.Files.Write_WAV_Samples (Ctx.WAV, F_Buf.all, F_Cnt, F_St);
+                     end if;
                   end if;
                end if;
                if F_St /= Ok then
                   Status := F_St;
                end if;
                Free_PCM (F_Buf);
+               Free_PCM24 (F_Buf24);
             exception
                when others =>
                   Free_PCM (F_Buf);
+                  Free_PCM24 (F_Buf24);
                   raise;
             end;
          end;
@@ -1408,6 +1525,13 @@ package body PSX.App.Controller is
       if Ctx.AVI_Opened then
          PSX.IO.Files.Close_AVI (Ctx.AVI, Close_St);
          Ctx.AVI_Opened := False;
+         if Status = Ok and then Close_St /= Ok then
+            Status := Close_St;
+         end if;
+      end if;
+      if Ctx.Y4M_Opened then
+         PSX.IO.Files.Close_Y4M (Ctx.Y4M, Close_St);
+         Ctx.Y4M_Opened := False;
          if Status = Ok and then Close_St /= Ok then
             Status := Close_St;
          end if;
@@ -1430,6 +1554,9 @@ package body PSX.App.Controller is
          PSX.IO.Files.Free_Bytes (Ctx.Frm_Buf);
          if Ctx.AVI_Opened then
             PSX.IO.Files.Close_AVI (Ctx.AVI, Close_St);
+         end if;
+         if Ctx.Y4M_Opened then
+            PSX.IO.Files.Close_Y4M (Ctx.Y4M, Close_St);
          end if;
          if Ctx.WAV_Opened then
             PSX.IO.Files.Close_WAV (Ctx.WAV, Close_St);
@@ -1483,21 +1610,74 @@ package body PSX.App.Controller is
       Cancel : PSX.Concurrency.Cancel_Token_Access;
       Status : out Status_Code)
    is
-      WAV_W    : PSX.IO.Files.WAV_Writer;
-      Sec_Buf  : PSX.CD.Sector_Buffer;
-      Parsed   : PSX.CD.Parsed_Sector;
-      State    : PSX.Audio.Stereo_ADPCM_State;
-      Aud_Proc : PSX.Audio.Enhance.Audio_Processor_State;
-      PCM      : I16_Array (0 .. PSX.Audio.XA.Max_Samples_Per_Sector - 1);
-      Out_Buf  : PCM_Array_Access := null;
-      F_Buf    : PCM_Array_Access := null;
-      Got_S    : Natural;
-      Opened   : Boolean := False;
-      C_St     : Status_Code;
+      WAV_W      : PSX.IO.Files.WAV_Writer;
+      Sec_Buf    : PSX.CD.Sector_Buffer;
+      Parsed     : PSX.CD.Parsed_Sector;
+      State      : PSX.Audio.Stereo_ADPCM_State;
+      Aud_Proc   : PSX.Audio.Enhance.Audio_Processor_State;
+      PCM        : I16_Array (0 .. PSX.Audio.XA.Max_Samples_Per_Sector - 1);
+      Out_Buf    : PCM_Array_Access := null;
+      F_Buf      : PCM_Array_Access := null;
+      Out_Buf24  : PCM24_Array_Access := null;
+      F_Buf24    : PCM24_Array_Access := null;
+      Norm_Gain  : PSX.Audio.Enhance.Gain_Scale_Q14 := PSX.Audio.Enhance.Unity_Gain_Q14;
+      Got_S      : Natural;
+      Opened     : Boolean := False;
+      C_St       : Status_Code;
+      Last_Sec   : constant Sector_Index :=
+        Sector_Index'Min (Item.End_Sector, PSX.IO.Disc.Total_Sectors (D) - 1);
    begin
       Status := Ok;
+
+      --  Optional Pass 1: Measure integrated ITU-R BS.1770 K-weighted loudness for normalization
+      if Opts.Audio_Enh.Normalize then
+         declare
+            Meter     : PSX.Audio.Enhance.LUFS_Meter_State;
+            M_Init    : Boolean := False;
+            M_State   : PSX.Audio.Stereo_ADPCM_State;
+            M_St      : Status_Code := Ok;
+         begin
+            PSX.Audio.Reset_State (M_State);
+            for S in Item.Start_Sector .. Last_Sec loop
+               if Cancel /= null and then Cancel.Is_Cancelled then
+                  Status := Cancelled;
+                  return;
+               end if;
+               PSX.IO.Disc.Read_Sector (D, S, Sec_Buf, M_St);
+               exit when M_St /= Ok;
+               PSX.CD.Parse_Sector (Sec_Buf, PSX.IO.Disc.Format (D), Parsed);
+               if PSX.CD.Is_XA_Audio (Parsed)
+                 and then Parsed.Subheader.File_Number = Item.XA_File_Number
+                 and then Parsed.Subheader.Channel = Item.XA_Channel
+               then
+                  if not M_Init then
+                     PSX.Audio.Enhance.Init_LUFS_Meter
+                       (Meter,
+                        PSX.Audio.XA.Sample_Rate (Parsed.Subheader.Coding),
+                        PSX.Audio.XA.Channels (Parsed.Subheader.Coding));
+                     M_Init := True;
+                  end if;
+                  declare
+                     Pay : Byte_Array (0 .. Parsed.Data_Length - 1);
+                  begin
+                     for I in 0 .. Parsed.Data_Length - 1 loop
+                        Pay (I) := Sec_Buf (Parsed.Data_Offset + I);
+                     end loop;
+                     PSX.Audio.XA.Decode_Sector (Pay, Parsed.Subheader.Coding, M_State, PCM, Got_S, M_St);
+                     if M_St = Ok and then Got_S > 0 then
+                        PSX.Audio.Enhance.Feed_LUFS_Chunk (Meter, PCM, Got_S);
+                     end if;
+                  end;
+               end if;
+            end loop;
+            if M_Init then
+               Norm_Gain := PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (Meter);
+            end if;
+         end;
+      end if;
+
       PSX.Audio.Reset_State (State);
-      for S in Item.Start_Sector .. Sector_Index'Min (Item.End_Sector, PSX.IO.Disc.Total_Sectors (D) - 1) loop
+      for S in Item.Start_Sector .. Last_Sec loop
          if Cancel /= null and then Cancel.Is_Cancelled then
             Status := Cancelled;
             exit;
@@ -1520,7 +1700,16 @@ package body PSX.App.Controller is
                       (Src_Rate, Opts.Audio_Enh.Target_Rate);
                begin
                   PSX.Audio.Enhance.Init_Processor (Aud_Proc, Src_Rate, Ch_Cnt, Opts.Audio_Enh);
-                  PSX.IO.Files.Open_WAV (WAV_W, Base & ".wav", Eff_Rate, Ch_Cnt, Status);
+                  if Opts.Audio_Enh.Normalize then
+                     PSX.Audio.Enhance.Set_Gain_Q14 (Aud_Proc, Norm_Gain);
+                  end if;
+                  PSX.IO.Files.Open_WAV
+                    (WAV_W, Base & ".wav", Eff_Rate, Ch_Cnt, Status,
+                     Bits_Per_Sample => (if Opts.Audio_Enh.Bits_24 then 24 else 16));
+                  if Status = Ok and then PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+                     PSX.IO.Files.Set_WAV_Metadata
+                       (WAV_W, PSX.IO.Index_File.Item_Display_Name (Item), "PSX-Audio-Video", "");
+                  end if;
                end;
                exit when Status /= Ok;
                Opened := True;
@@ -1533,7 +1722,22 @@ package body PSX.App.Controller is
                end loop;
                PSX.Audio.XA.Decode_Sector (Pay, Parsed.Subheader.Coding, State, PCM, Got_S, Status);
                exit when Status /= Ok;
-               if PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+               if Opts.Audio_Enh.Bits_24 then
+                  declare
+                     Max_Out : constant Natural :=
+                       PSX.Audio.Enhance.Max_Output_Samples
+                         (Got_S, Aud_Proc.Src_Rate, Aud_Proc.Dst_Rate, Aud_Proc.Channels);
+                     Got_Out : Natural := 0;
+                  begin
+                     Out_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_Out) - 1);
+                     PSX.Audio.Enhance.Process_Chunk_24
+                       (Aud_Proc, PCM, Got_S, Out_Buf24.all, Got_Out, Status);
+                     if Status = Ok and then Got_Out > 0 then
+                        PSX.IO.Files.Write_WAV_Samples_24 (WAV_W, Out_Buf24.all, Got_Out, Status);
+                     end if;
+                     Free_PCM24 (Out_Buf24);
+                  end;
+               elsif PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
                   declare
                      Max_Out : constant Natural :=
                        PSX.Audio.Enhance.Max_Output_Samples
@@ -1563,12 +1767,21 @@ package body PSX.App.Controller is
                    (Aud_Proc.Src_Rate, Aud_Proc.Dst_Rate, Aud_Proc.Channels);
                F_Cnt : Natural := 0;
             begin
-               F_Buf := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
-               PSX.Audio.Enhance.Flush_Processor (Aud_Proc, F_Buf.all, F_Cnt, Status);
-               if Status = Ok and then F_Cnt > 0 then
-                  PSX.IO.Files.Write_WAV_Samples (WAV_W, F_Buf.all, F_Cnt, Status);
+               if Opts.Audio_Enh.Bits_24 then
+                  F_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_F) - 1);
+                  PSX.Audio.Enhance.Flush_Processor_24 (Aud_Proc, F_Buf24.all, F_Cnt, Status);
+                  if Status = Ok and then F_Cnt > 0 then
+                     PSX.IO.Files.Write_WAV_Samples_24 (WAV_W, F_Buf24.all, F_Cnt, Status);
+                  end if;
+                  Free_PCM24 (F_Buf24);
+               else
+                  F_Buf := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
+                  PSX.Audio.Enhance.Flush_Processor (Aud_Proc, F_Buf.all, F_Cnt, Status);
+                  if Status = Ok and then F_Cnt > 0 then
+                     PSX.IO.Files.Write_WAV_Samples (WAV_W, F_Buf.all, F_Cnt, Status);
+                  end if;
+                  Free_PCM (F_Buf);
                end if;
-               Free_PCM (F_Buf);
             end;
          end if;
          PSX.IO.Files.Close_WAV (WAV_W, C_St);
@@ -1580,6 +1793,8 @@ package body PSX.App.Controller is
       when others =>
          Free_PCM (Out_Buf);
          Free_PCM (F_Buf);
+         Free_PCM24 (Out_Buf24);
+         Free_PCM24 (F_Buf24);
          if Opened then
             PSX.IO.Files.Close_WAV (WAV_W, C_St);
          end if;
@@ -1636,20 +1851,28 @@ package body PSX.App.Controller is
             Extract_Video_Item (Disc_Path, Item, Out_Dir, Opts, Cancel, Progress, Status);
 
          when PSX.Index.Kind_Audio_CDDA =>
-            --  Extract Red Book CD-DA audio track directly to 16-bit stereo WAV
+            --  Extract Red Book CD-DA audio track to 16-bit or 24-bit stereo WAV
+            --  with automatic CUE FLAGS PRE de-emphasis, optional 2-pass LUFS normalization,
+            --  and RIFF LIST INFO metadata.
             declare
                package SIO renames Ada.Streams.Stream_IO;
                Trk_Path   : Unbounded_String;
                Start_Off  : U64;
                End_Off    : U64;
+               Pre_Emph   : Boolean := False;
+               Eff_Enh    : PSX.Audio.Enhance.Audio_Enhance_Options := Opts.Audio_Enh;
                F          : SIO.File_Type;
                WAV_W      : PSX.IO.Files.WAV_Writer;
                WAV_Opened : Boolean := False;
                Out_Buf    : PCM_Array_Access := null;
                F_Buf      : PCM_Array_Access := null;
+               Out_Buf24  : PCM24_Array_Access := null;
+               F_Buf24    : PCM24_Array_Access := null;
                Aud_Proc   : PSX.Audio.Enhance.Audio_Processor_State;
+               Norm_Gain  : PSX.Audio.Enhance.Gain_Scale_Q14 := PSX.Audio.Enhance.Unity_Gain_Q14;
                Eff_Rate   : constant PSX.Audio.Sample_Rate_Hz :=
                  PSX.Audio.Enhance.Effective_Sample_Rate (44100, Opts.Audio_Enh.Target_Rate);
+               Total_B    : U64;
                Rem_B      : U64;
                Chunk_Max  : constant := 4096;
                SEA        : Ada.Streams.Stream_Element_Array (1 .. Chunk_Max);
@@ -1658,10 +1881,14 @@ package body PSX.App.Controller is
                Last       : Ada.Streams.Stream_Element_Offset;
                C_St       : Status_Code;
             begin
-               Resolve_CDDA_Track (Disc_Path, Item.CDDA_Track, Trk_Path, Start_Off, End_Off, Status);
+               Resolve_CDDA_Track
+                 (Disc_Path, Item.CDDA_Track, Trk_Path, Start_Off, End_Off, Pre_Emph, Status);
                if Status /= Ok or else not Ada.Directories.Exists (To_String (Trk_Path)) then
                   Status := IO_Error;
                   return;
+               end if;
+               if Pre_Emph then
+                  Eff_Enh.De_Emphasis := True;
                end if;
                if Start_Off >= End_Off then
                   Status := Truncated_Input;
@@ -1670,20 +1897,71 @@ package body PSX.App.Controller is
                if Item.Byte_Size > 0 and then Item.Byte_Size < End_Off - Start_Off then
                   End_Off := Start_Off + Item.Byte_Size;
                end if;
-               Rem_B := ((End_Off - Start_Off) / 4) * 4;
-               if Rem_B = 0 then
+               Total_B := ((End_Off - Start_Off) / 4) * 4;
+               if Total_B = 0 then
                   Status := Truncated_Input;
                   return;
                end if;
 
-               PSX.Audio.Enhance.Init_Processor (Aud_Proc, 44100, 2, Opts.Audio_Enh);
-               PSX.IO.Files.Open_WAV (WAV_W, Base & ".wav", Eff_Rate, 2, Status);
+               SIO.Open (F, SIO.In_File, To_String (Trk_Path), Form => "shared=yes");
+
+               --  Optional Pass 1: Measure integrated LUFS loudness
+               if Eff_Enh.Normalize then
+                  declare
+                     Meter : PSX.Audio.Enhance.LUFS_Meter_State;
+                     P1_B  : U64 := Total_B;
+                  begin
+                     PSX.Audio.Enhance.Init_LUFS_Meter (Meter, 44100, 2);
+                     SIO.Set_Index (F, SIO.Positive_Count (Start_Off + 1));
+                     while P1_B > 0 loop
+                        if Cancel /= null and then Cancel.Is_Cancelled then
+                           SIO.Close (F);
+                           Status := Cancelled;
+                           return;
+                        end if;
+                        declare
+                           Want : constant Natural := Natural (U64'Min (U64 (Chunk_Max), P1_B));
+                        begin
+                           SIO.Read (F, SEA (1 .. Ada.Streams.Stream_Element_Offset (Want)), Last);
+                           exit when Last < 2;
+                           declare
+                              Pairs : constant Natural := Natural (Last) / 2;
+                           begin
+                              for K in 0 .. Pairs - 1 loop
+                                 Raw_Pair (0) := U8 (SEA (Ada.Streams.Stream_Element_Offset (K * 2 + 1)));
+                                 Raw_Pair (1) := U8 (SEA (Ada.Streams.Stream_Element_Offset (K * 2 + 2)));
+                                 PCM_Chunk (K) := PSX.Endian.Read_I16_LE (Raw_Pair, 0);
+                              end loop;
+                              PSX.Audio.Enhance.Feed_LUFS_Chunk (Meter, PCM_Chunk, Pairs);
+                              P1_B := P1_B - U64 (Pairs * 2);
+                           end;
+                        end;
+                     end loop;
+                     Norm_Gain := PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (Meter);
+                  end;
+               end if;
+
+               PSX.Audio.Enhance.Init_Processor (Aud_Proc, 44100, 2, Eff_Enh);
+               if Eff_Enh.Normalize then
+                  PSX.Audio.Enhance.Set_Gain_Q14 (Aud_Proc, Norm_Gain);
+               end if;
+               PSX.IO.Files.Open_WAV
+                 (WAV_W, Base & ".wav", Eff_Rate, 2, Status,
+                  Bits_Per_Sample => (if Eff_Enh.Bits_24 then 24 else 16));
                if Status /= Ok then
+                  SIO.Close (F);
                   return;
+               end if;
+               if PSX.Audio.Enhance.Is_Enabled (Eff_Enh) then
+                  PSX.IO.Files.Set_WAV_Metadata
+                    (WAV_W,
+                     PSX.IO.Index_File.Item_Display_Name (Item),
+                     "PSX-Audio-Video",
+                     Zero_Pad (Item.CDDA_Track, 2));
                end if;
                WAV_Opened := True;
 
-               SIO.Open (F, SIO.In_File, To_String (Trk_Path), Form => "shared=yes");
+               Rem_B := Total_B;
                SIO.Set_Index (F, SIO.Positive_Count (Start_Off + 1));
                if Progress /= null then
                   Progress.Reset (Rem_B);
@@ -1707,7 +1985,22 @@ package body PSX.App.Controller is
                            Raw_Pair (1) := U8 (SEA (Ada.Streams.Stream_Element_Offset (K * 2 + 2)));
                            PCM_Chunk (K) := PSX.Endian.Read_I16_LE (Raw_Pair, 0);
                         end loop;
-                        if PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+                        if Eff_Enh.Bits_24 then
+                           declare
+                              Max_Out : constant Natural :=
+                                PSX.Audio.Enhance.Max_Output_Samples
+                                  (Pairs, Aud_Proc.Src_Rate, Aud_Proc.Dst_Rate, 2);
+                              Got_Out : Natural := 0;
+                           begin
+                              Out_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_Out) - 1);
+                              PSX.Audio.Enhance.Process_Chunk_24
+                                (Aud_Proc, PCM_Chunk, Pairs, Out_Buf24.all, Got_Out, Status);
+                              if Status = Ok and then Got_Out > 0 then
+                                 PSX.IO.Files.Write_WAV_Samples_24 (WAV_W, Out_Buf24.all, Got_Out, Status);
+                              end if;
+                              Free_PCM24 (Out_Buf24);
+                           end;
+                        elsif PSX.Audio.Enhance.Is_Enabled (Eff_Enh) then
                            declare
                               Max_Out : constant Natural :=
                                 PSX.Audio.Enhance.Max_Output_Samples
@@ -1734,18 +2027,27 @@ package body PSX.App.Controller is
                   end;
                end loop;
 
-               if Status = Ok and then PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+               if Status = Ok and then PSX.Audio.Enhance.Is_Enabled (Eff_Enh) then
                   declare
                      Max_F : constant Natural :=
                        PSX.Audio.Enhance.Max_Flush_Samples (Aud_Proc.Src_Rate, Aud_Proc.Dst_Rate, 2);
                      F_Cnt : Natural := 0;
                   begin
-                     F_Buf := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
-                     PSX.Audio.Enhance.Flush_Processor (Aud_Proc, F_Buf.all, F_Cnt, Status);
-                     if Status = Ok and then F_Cnt > 0 then
-                        PSX.IO.Files.Write_WAV_Samples (WAV_W, F_Buf.all, F_Cnt, Status);
+                     if Eff_Enh.Bits_24 then
+                        F_Buf24 := new I32_Array (0 .. Natural'Max (1, Max_F) - 1);
+                        PSX.Audio.Enhance.Flush_Processor_24 (Aud_Proc, F_Buf24.all, F_Cnt, Status);
+                        if Status = Ok and then F_Cnt > 0 then
+                           PSX.IO.Files.Write_WAV_Samples_24 (WAV_W, F_Buf24.all, F_Cnt, Status);
+                        end if;
+                        Free_PCM24 (F_Buf24);
+                     else
+                        F_Buf := new I16_Array (0 .. Natural'Max (1, Max_F) - 1);
+                        PSX.Audio.Enhance.Flush_Processor (Aud_Proc, F_Buf.all, F_Cnt, Status);
+                        if Status = Ok and then F_Cnt > 0 then
+                           PSX.IO.Files.Write_WAV_Samples (WAV_W, F_Buf.all, F_Cnt, Status);
+                        end if;
+                        Free_PCM (F_Buf);
                      end if;
-                     Free_PCM (F_Buf);
                   end;
                end if;
 
@@ -1762,6 +2064,8 @@ package body PSX.App.Controller is
                when others =>
                   Free_PCM (Out_Buf);
                   Free_PCM (F_Buf);
+                  Free_PCM24 (Out_Buf24);
+                  Free_PCM24 (F_Buf24);
                   if SIO.Is_Open (F) then
                      SIO.Close (F);
                   end if;
@@ -2161,25 +2465,127 @@ package body PSX.App.Controller is
                   return;
                end if;
                declare
-                  Pay_Len  : constant Natural := Natural (Pay_Len_64);
-                  Max_Samp : constant Natural :=
+                  Pay_Len   : constant Natural := Natural (Pay_Len_64);
+                  Max_Samp  : constant Natural :=
                     (Pay_Len / PSX.Audio.SPU.SPU_Block_Bytes + 1) * PSX.Audio.SPU.Samples_Per_Block;
+                  Loop_Inf  : PSX.Audio.SPU.Loop_Info;
+                  VAG_Title : constant String := Trim_VAG_Name (V_Info.Name);
+                  PCM24     : PCM24_Array_Access := null;
+                  Flsh24    : PCM24_Array_Access := null;
                begin
+                  PSX.Audio.SPU.Scan_Stream_Loop (Data.all, V_Info.Data_Offset, Pay_Len, Loop_Inf);
                   PCM := new I16_Array (0 .. Max_Samp - 1);
                   PSX.Audio.SPU.Decode_Mono_Stream
                     (Data.all, V_Info.Data_Offset, Pay_Len, State, PCM.all, Got_S, Status);
-                  if Status = Ok and then PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
-                     Apply_Audio_Enhance_Buffer (PCM, Got_S, Out_Rate, 1, Opts.Audio_Enh, Status);
-                  end if;
-                  if Status = Ok then
-                     PSX.IO.Files.Open_WAV (WAV_W, Output_Path, Out_Rate, 1, Status);
+
+                  if Status = Ok and then Opts.Audio_Enh.Bits_24 then
+                     declare
+                        Proc     : PSX.Audio.Enhance.Audio_Processor_State;
+                        Dst_Rate : constant PSX.Audio.Sample_Rate_Hz :=
+                          PSX.Audio.Enhance.Effective_Sample_Rate
+                            (V_Info.Sample_Rate, Opts.Audio_Enh.Target_Rate);
+                        Max_Main : constant Natural :=
+                          PSX.Audio.Enhance.Max_Output_Samples
+                            (Got_S, V_Info.Sample_Rate, Dst_Rate, 1);
+                        Max_Flsh : constant Natural :=
+                          PSX.Audio.Enhance.Max_Flush_Samples (V_Info.Sample_Rate, Dst_Rate, 1);
+                        Main_C   : Natural := 0;
+                        Flsh_C   : Natural := 0;
+                     begin
+                        Out_Rate := Dst_Rate;
+                        PSX.Audio.Enhance.Init_Processor (Proc, V_Info.Sample_Rate, 1, Opts.Audio_Enh);
+                        if Opts.Audio_Enh.Normalize then
+                           declare
+                              Meter : PSX.Audio.Enhance.LUFS_Meter_State;
+                           begin
+                              PSX.Audio.Enhance.Init_LUFS_Meter (Meter, V_Info.Sample_Rate, 1);
+                              PSX.Audio.Enhance.Feed_LUFS_Chunk (Meter, PCM.all, Got_S);
+                              PSX.Audio.Enhance.Set_Gain_Q14
+                                (Proc, PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (Meter));
+                           end;
+                        end if;
+
+                        PCM24 := new I32_Array (0 .. Natural'Max (1, Max_Main + Max_Flsh) - 1);
+                        PSX.Audio.Enhance.Process_Chunk_24 (Proc, PCM.all, Got_S, PCM24.all, Main_C, Status);
+                        if Status = Ok then
+                           Flsh24 := new I32_Array (0 .. Natural'Max (1, Max_Flsh) - 1);
+                           PSX.Audio.Enhance.Flush_Processor_24 (Proc, Flsh24.all, Flsh_C, Status);
+                           if Status = Ok then
+                              for I in 0 .. Flsh_C - 1 loop
+                                 PCM24 (Main_C + I) := Flsh24 (I);
+                              end loop;
+                              Got_S := Main_C + Flsh_C;
+                              if Opts.Audio_Enh.DC_Remove and then Got_S > 0 then
+                                 PSX.Audio.Enhance.Apply_Fade_Out_24 (PCM24.all, Got_S, 1);
+                              end if;
+                           end if;
+                           Free_PCM24 (Flsh24);
+                        end if;
+
+                        if Status = Ok then
+                           PSX.IO.Files.Open_WAV
+                             (WAV_W, Output_Path, Out_Rate, 1, Status, Bits_Per_Sample => 24);
+                           if Status = Ok then
+                              WAV_Opened := True;
+                              if Loop_Inf.Has_Loop then
+                                 declare
+                                    LS : constant U32 := U32
+                                      ((U64 (Loop_Inf.Loop_Start) * U64 (Out_Rate))
+                                       / U64 (V_Info.Sample_Rate));
+                                    LE : constant U32 := U32
+                                      ((U64 (Loop_Inf.Loop_End) * U64 (Out_Rate))
+                                       / U64 (V_Info.Sample_Rate));
+                                 begin
+                                    PSX.IO.Files.Set_WAV_Loop (WAV_W, LS, U32'Max (LS, LE));
+                                 end;
+                              end if;
+                              if VAG_Title'Length > 0 then
+                                 PSX.IO.Files.Set_WAV_Metadata (WAV_W, VAG_Title, "PSX-Audio-Video", "");
+                              end if;
+                              PSX.IO.Files.Write_WAV_Samples_24 (WAV_W, PCM24.all, Got_S, Status);
+                              PSX.IO.Files.Close_WAV (WAV_W, C_St);
+                              WAV_Opened := False;
+                              if Status = Ok and then C_St /= Ok then
+                                 Status := C_St;
+                              end if;
+                           end if;
+                        end if;
+                        Free_PCM24 (PCM24);
+                     exception
+                        when others =>
+                           Free_PCM24 (Flsh24);
+                           Free_PCM24 (PCM24);
+                           raise;
+                     end;
+                  elsif Status = Ok then
+                     if PSX.Audio.Enhance.Is_Enabled (Opts.Audio_Enh) then
+                        Apply_Audio_Enhance_Buffer (PCM, Got_S, Out_Rate, 1, Opts.Audio_Enh, Status);
+                     end if;
                      if Status = Ok then
-                        WAV_Opened := True;
-                        PSX.IO.Files.Write_WAV_Samples (WAV_W, PCM.all, Got_S, Status);
-                        PSX.IO.Files.Close_WAV (WAV_W, C_St);
-                        WAV_Opened := False;
-                        if Status = Ok and then C_St /= Ok then
-                           Status := C_St;
+                        PSX.IO.Files.Open_WAV (WAV_W, Output_Path, Out_Rate, 1, Status);
+                        if Status = Ok then
+                           WAV_Opened := True;
+                           if Loop_Inf.Has_Loop then
+                              declare
+                                 LS : constant U32 := U32
+                                   ((U64 (Loop_Inf.Loop_Start) * U64 (Out_Rate))
+                                    / U64 (V_Info.Sample_Rate));
+                                 LE : constant U32 := U32
+                                   ((U64 (Loop_Inf.Loop_End) * U64 (Out_Rate))
+                                    / U64 (V_Info.Sample_Rate));
+                              begin
+                                 PSX.IO.Files.Set_WAV_Loop (WAV_W, LS, U32'Max (LS, LE));
+                              end;
+                           end if;
+                           if VAG_Title'Length > 0 then
+                              PSX.IO.Files.Set_WAV_Metadata (WAV_W, VAG_Title, "PSX-Audio-Video", "");
+                           end if;
+                           PSX.IO.Files.Write_WAV_Samples (WAV_W, PCM.all, Got_S, Status);
+                           PSX.IO.Files.Close_WAV (WAV_W, C_St);
+                           WAV_Opened := False;
+                           if Status = Ok and then C_St /= Ok then
+                              Status := C_St;
+                           end if;
                         end if;
                      end if;
                   end if;

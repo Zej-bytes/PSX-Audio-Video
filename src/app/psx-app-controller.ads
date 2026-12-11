@@ -11,7 +11,7 @@ with PSX.Concurrency;
 package PSX.App.Controller is
 
    type Image_Output_Format is (Image_PNG, Image_BMP);
-   type Video_Output_Format is (Video_AVI_RGB24, Video_PNG_Seq, Video_BMP_Seq);
+   type Video_Output_Format is (Video_AVI_RGB24, Video_PNG_Seq, Video_BMP_Seq, Video_Y4M);
 
    type Export_Options is record
       Image_Fmt   : Image_Output_Format                   := Image_PNG;

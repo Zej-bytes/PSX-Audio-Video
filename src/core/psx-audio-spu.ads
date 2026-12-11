@@ -14,6 +14,26 @@ is
       Loop_Start  : Boolean := False; -- bit 2
    end record;
 
+   type Loop_Info is record
+      Has_Loop   : Boolean := False;
+      Loop_Start : U32     := 0; -- first sample index of loop
+      Loop_End   : U32     := 0; -- last sample index of loop (inclusive)
+   end record;
+
+   --  Scan 16-byte SPU ADPCM block flag headers to locate hardware loop boundaries
+   --  (Loop_Start bit 2 = 0x04, Loop_End + Loop_Repeat bits 0..1 = 0x03) in sample units.
+   procedure Scan_Stream_Loop
+     (Data         : Byte_Array;
+      Start_Offset : Natural;
+      Byte_Len     : Natural;
+      Info         : out Loop_Info)
+     with Global  => null,
+          Depends => (Info => (Data, Start_Offset, Byte_Len)),
+          Pre     => Data'First = 0
+                     and then Start_Offset <= Data'Length
+                     and then Byte_Len <= Data'Length - Start_Offset,
+          Post    => (if Info.Has_Loop then Info.Loop_End >= Info.Loop_Start);
+
    type VAG_Info is record
       Version     : U32            := 0;
       Data_Size   : U32            := 0;

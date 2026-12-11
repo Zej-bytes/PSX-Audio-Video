@@ -89,6 +89,18 @@ package body PSX.GUI.Window is
    ID_CHK_DC_REMOVE   : constant := 316;
    ID_LBL_AUD_RATE    : constant := 317;
    ID_CMB_AUD_RATE    : constant := 318;
+   ID_CHK_ASPECT_43   : constant := 319;
+   ID_CHK_CLAHE       : constant := 320;
+   ID_CHK_DEBAND      : constant := 321;
+   ID_CHK_TEMPORAL    : constant := 322;
+   ID_CHK_BILINEAR_CH : constant := 323;
+   ID_LBL_VID_FMT     : constant := 324;
+   ID_CMB_VID_FMT     : constant := 325;
+   ID_CHK_TRUE_PEAK   : constant := 326;
+   ID_CHK_NORMALIZE   : constant := 327;
+   ID_CHK_NOISE_SHAPE : constant := 328;
+   ID_CHK_PS1_GAUSS   : constant := 329;
+   ID_CHK_WAV24       : constant := 330;
    ID_INFO_LABEL      : constant := 401;
    ID_STATUS_LABEL    : constant := 402;
    ID_PROGRESS_BAR    : constant := 403;
@@ -135,6 +147,18 @@ package body PSX.GUI.Window is
    Chk_DC_Remove  : HWND := Null_Handle;
    Lbl_Aud_Rate   : HWND := Null_Handle;
    Cmb_Aud_Rate   : HWND := Null_Handle;
+   Chk_Aspect_43  : HWND := Null_Handle;
+   Chk_CLAHE      : HWND := Null_Handle;
+   Chk_Deband     : HWND := Null_Handle;
+   Chk_Temporal   : HWND := Null_Handle;
+   Chk_Bilinear_C : HWND := Null_Handle;
+   Lbl_Vid_Fmt    : HWND := Null_Handle;
+   Cmb_Vid_Fmt    : HWND := Null_Handle;
+   Chk_True_Peak  : HWND := Null_Handle;
+   Chk_Normalize  : HWND := Null_Handle;
+   Chk_Noise_Shp  : HWND := Null_Handle;
+   Chk_PS1_Gauss  : HWND := Null_Handle;
+   Chk_WAV24      : HWND := Null_Handle;
    Lbl_Info       : HWND := Null_Handle;
    Lbl_Status    : HWND := Null_Handle;
    Prog_Bar      : HWND := Null_Handle;
@@ -1035,9 +1059,16 @@ package body PSX.GUI.Window is
    function Current_Export_Options return PSX.App.Controller.Export_Options is
       Opts : PSX.App.Controller.Export_Options;
    begin
-      Opts.Video_Enh.Deblock := Is_Checked (Chk_Deblock);
-      Opts.Video_Enh.Dering  := Is_Checked (Chk_Dering);
-      Opts.Video_Enh.Sharpen := Is_Checked (Chk_Sharpen);
+      Opts.Video_Enh.Deblock          := Is_Checked (Chk_Deblock);
+      Opts.Video_Enh.Dering           := Is_Checked (Chk_Dering);
+      Opts.Video_Enh.Sharpen          := Is_Checked (Chk_Sharpen);
+      Opts.Video_Enh.Aspect_4_3       := Is_Checked (Chk_Aspect_43);
+      Opts.Video_Enh.Contrast_CLAHE   := Is_Checked (Chk_CLAHE);
+      Opts.Video_Enh.Deband           := Is_Checked (Chk_Deband);
+      Opts.Video_Enh.Temporal_Denoise := Is_Checked (Chk_Temporal);
+      Opts.Chroma :=
+        (if Is_Checked (Chk_Bilinear_C) then PSX.Video.Chroma_Bilinear
+         else PSX.Video.Chroma_Nearest);
 
       if Cmb_Scale /= Null_Handle then
          case Integer (SendMessageW (Cmb_Scale, CB_GETCURSEL, 0, 0)) is
@@ -1048,7 +1079,21 @@ package body PSX.GUI.Window is
          end case;
       end if;
 
-      Opts.Audio_Enh.DC_Remove := Is_Checked (Chk_DC_Remove);
+      if Cmb_Vid_Fmt /= Null_Handle then
+         case Integer (SendMessageW (Cmb_Vid_Fmt, CB_GETCURSEL, 0, 0)) is
+            when 1      => Opts.Video_Fmt := PSX.App.Controller.Video_Y4M;
+            when 2      => Opts.Video_Fmt := PSX.App.Controller.Video_PNG_Seq;
+            when others => Opts.Video_Fmt := PSX.App.Controller.Video_AVI_RGB24;
+         end case;
+      end if;
+
+      Opts.Audio_Enh.DC_Remove    := Is_Checked (Chk_DC_Remove);
+      Opts.Audio_Enh.True_Peak    := Is_Checked (Chk_True_Peak);
+      Opts.Audio_Enh.Normalize    := Is_Checked (Chk_Normalize);
+      Opts.Audio_Enh.Noise_Shape  := Is_Checked (Chk_Noise_Shp);
+      Opts.Audio_Enh.Dither       := Opts.Audio_Enh.Noise_Shape;
+      Opts.Audio_Enh.PS1_Gaussian := Is_Checked (Chk_PS1_Gauss);
+      Opts.Audio_Enh.Bits_24      := Is_Checked (Chk_WAV24);
       if Cmb_Aud_Rate /= Null_Handle then
          case Integer (SendMessageW (Cmb_Aud_Rate, CB_GETCURSEL, 0, 0)) is
             when 1      => Opts.Audio_Enh.Target_Rate := PSX.Audio.Enhance.Rate_44100;
@@ -1075,6 +1120,17 @@ package body PSX.GUI.Window is
       Discard (EnableWindow (Cmb_Scale, En_Work));
       Discard (EnableWindow (Chk_DC_Remove, En_Work));
       Discard (EnableWindow (Cmb_Aud_Rate, En_Work));
+      Discard (EnableWindow (Chk_Aspect_43, En_Work));
+      Discard (EnableWindow (Chk_CLAHE, En_Work));
+      Discard (EnableWindow (Chk_Deband, En_Work));
+      Discard (EnableWindow (Chk_Temporal, En_Work));
+      Discard (EnableWindow (Chk_Bilinear_C, En_Work));
+      Discard (EnableWindow (Cmb_Vid_Fmt, En_Work));
+      Discard (EnableWindow (Chk_True_Peak, En_Work));
+      Discard (EnableWindow (Chk_Normalize, En_Work));
+      Discard (EnableWindow (Chk_Noise_Shp, En_Work));
+      Discard (EnableWindow (Chk_PS1_Gauss, En_Work));
+      Discard (EnableWindow (Chk_WAV24, En_Work));
    end Set_UI_Busy;
 
    --  Multi-selection support (LBS_EXTENDEDSEL: Shift+Click range, Ctrl+Click toggle)
@@ -1328,13 +1384,16 @@ package body PSX.GUI.Window is
    end Query_Window_DPI;
 
    procedure Apply_Font_To_Controls (Font : HGDIOBJ) is
-      Controls : constant array (1 .. 27) of HWND :=
+      Controls : constant array (1 .. 39) of HWND :=
         (Btn_Open, Btn_Load_Idx, Btn_Save_Idx, Btn_Ext_One, Btn_Ext_All, Btn_Cancel,
          Lbl_Filter, Cmb_Filter, Lbl_Search, Edt_Search, Btn_Clr_Search,
          Lbl_Exclude, Edt_Exclude, Btn_Clr_Exclude, Lbl_Count, List_Items,
          Btn_Prev, Btn_Next, Btn_Play_Aud, Btn_Stop_Aud,
          Chk_Deblock, Chk_Dering, Chk_Sharpen, Lbl_Scale, Cmb_Scale,
-         Chk_DC_Remove, Lbl_Aud_Rate);
+         Chk_DC_Remove, Lbl_Aud_Rate,
+         Chk_Aspect_43, Chk_CLAHE, Chk_Deband, Chk_Temporal,
+         Chk_Bilinear_C, Lbl_Vid_Fmt, Cmb_Vid_Fmt,
+         Chk_True_Peak, Chk_Normalize, Chk_Noise_Shp, Chk_PS1_Gauss, Chk_WAV24);
    begin
       if Font = Null_Handle then
          return;
@@ -1392,7 +1451,7 @@ package body PSX.GUI.Window is
         (Left   => Left_W + Scale_L (16),
          Top    => Scale_L (48),
          Right  => WIN_LONG'Max (Left_W + Scale_L (120), Client.Right - Scale_L (12)),
-         Bottom => WIN_LONG'Max (Scale_L (180), Client.Bottom - Scale_L (142)));
+         Bottom => WIN_LONG'Max (Scale_L (160), Client.Bottom - Scale_L (190)));
    end Preview_Rect;
 
    procedure Invalidate_Preview (Wnd : HWND) is
@@ -1459,10 +1518,12 @@ package body PSX.GUI.Window is
       Discard (MoveWindow (Lbl_Count,       Pad,   Scale_Px (126), Left_W,               Scale_Px (16),  1));
       Discard (MoveWindow (List_Items,      Pad,   Scale_Px (144), Left_W, int'Max (Scale_Px (100), H - Scale_Px (188)), 1));
 
-      --  Right preview control strip + enhancement toggles below canvas
+      --  Right preview control strip + 3 enhancement toggle rows below canvas
       declare
-         Ctrl_Y : constant int := int'Max (Scale_Px (190), H - Scale_Px (134));
+         Ctrl_Y : constant int := int'Max (Scale_Px (170), H - Scale_Px (182));
          Enh_Y  : constant int := Ctrl_Y + Scale_Px (30);
+         Enh2_Y : constant int := Enh_Y + Scale_Px (25);
+         Enh3_Y : constant int := Enh2_Y + Scale_Px (25);
          RX     : constant int := Left_W + Scale_Px (16);
          RW     : constant int := int'Max (Scale_Px (200), W - RX - Scale_Px (12));
       begin
@@ -1471,16 +1532,33 @@ package body PSX.GUI.Window is
          Discard (MoveWindow (Btn_Play_Aud,  RX + Scale_Px (200),  Ctrl_Y, Scale_Px (92), Scale_Px (26), 1));
          Discard (MoveWindow (Btn_Stop_Aud,  RX + Scale_Px (298),  Ctrl_Y, Scale_Px (92), Scale_Px (26), 1));
 
+         --  Row 1: Core Video Spatial & Format
          Discard (MoveWindow (Chk_Deblock,   RX,                   Enh_Y + Scale_Px (2), Scale_Px (68), Scale_Px (20),  1));
          Discard (MoveWindow (Chk_Dering,    RX + Scale_Px (70),   Enh_Y + Scale_Px (2), Scale_Px (62), Scale_Px (20),  1));
          Discard (MoveWindow (Chk_Sharpen,   RX + Scale_Px (134),  Enh_Y + Scale_Px (2), Scale_Px (70), Scale_Px (20),  1));
          Discard (MoveWindow (Lbl_Scale,     RX + Scale_Px (208),  Enh_Y + Scale_Px (4), Scale_Px (36), Scale_Px (18),  1));
          Discard (MoveWindow (Cmb_Scale,     RX + Scale_Px (246),  Enh_Y,                Scale_Px (54), Scale_Px (140), 1));
-         Discard (MoveWindow (Chk_DC_Remove, RX + Scale_Px (310),  Enh_Y + Scale_Px (2), Scale_Px (86), Scale_Px (20),  1));
-         Discard (MoveWindow (Lbl_Aud_Rate,  RX + Scale_Px (400),  Enh_Y + Scale_Px (4), Scale_Px (32), Scale_Px (18),  1));
-         Discard (MoveWindow (Cmb_Aud_Rate,  RX + Scale_Px (434),  Enh_Y,                Scale_Px (76), Scale_Px (120), 1));
+         Discard (MoveWindow (Lbl_Vid_Fmt,   RX + Scale_Px (310),  Enh_Y + Scale_Px (4), Scale_Px (32), Scale_Px (18),  1));
+         Discard (MoveWindow (Cmb_Vid_Fmt,   RX + Scale_Px (344),  Enh_Y,                Scale_Px (68), Scale_Px (120), 1));
 
-         Discard (MoveWindow (Lbl_Info,      RX,                   Ctrl_Y + Scale_Px (60), RW, Scale_Px (22), 1));
+         --  Row 2: Advanced Video Restoration
+         Discard (MoveWindow (Chk_Aspect_43,  RX,                   Enh2_Y + Scale_Px (2), Scale_Px (64), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_CLAHE,      RX + Scale_Px (66),   Enh2_Y + Scale_Px (2), Scale_Px (62), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_Deband,     RX + Scale_Px (130),  Enh2_Y + Scale_Px (2), Scale_Px (66), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_Temporal,   RX + Scale_Px (198),  Enh2_Y + Scale_Px (2), Scale_Px (74), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_Bilinear_C, RX + Scale_Px (274),  Enh2_Y + Scale_Px (2), Scale_Px (102), Scale_Px (20), 1));
+
+         --  Row 3: Audio Mastering & Archival Export
+         Discard (MoveWindow (Chk_DC_Remove, RX,                   Enh3_Y + Scale_Px (2), Scale_Px (84), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_True_Peak, RX + Scale_Px (86),   Enh3_Y + Scale_Px (2), Scale_Px (76), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_Normalize, RX + Scale_Px (164),  Enh3_Y + Scale_Px (2), Scale_Px (74), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_Noise_Shp, RX + Scale_Px (240),  Enh3_Y + Scale_Px (2), Scale_Px (86), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_PS1_Gauss, RX + Scale_Px (328),  Enh3_Y + Scale_Px (2), Scale_Px (72), Scale_Px (20),  1));
+         Discard (MoveWindow (Chk_WAV24,     RX + Scale_Px (402),  Enh3_Y + Scale_Px (2), Scale_Px (56), Scale_Px (20),  1));
+         Discard (MoveWindow (Lbl_Aud_Rate,  RX + Scale_Px (460),  Enh3_Y + Scale_Px (4), Scale_Px (32), Scale_Px (18),  1));
+         Discard (MoveWindow (Cmb_Aud_Rate,  RX + Scale_Px (494),  Enh3_Y,                Scale_Px (76), Scale_Px (120), 1));
+
+         Discard (MoveWindow (Lbl_Info,      RX,                   Enh3_Y + Scale_Px (28), RW, Scale_Px (22), 1));
       end;
 
       --  Bottom progress bar & status text
@@ -1615,6 +1693,27 @@ package body PSX.GUI.Window is
                Add_Cmb (Cmb_Aud_Rate, "44.1kHz");
                Add_Cmb (Cmb_Aud_Rate, "48kHz");
                Discard (SendMessageW (Cmb_Aud_Rate, CB_SETCURSEL, 0, 0));
+
+               Chk_Aspect_43  := Make_Child (Wnd, "BUTTON", "4:3 CRT", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_ASPECT_43, Inst, Font);
+               Chk_CLAHE      := Make_Child (Wnd, "BUTTON", "CLAHE", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_CLAHE, Inst, Font);
+               Chk_Deband     := Make_Child (Wnd, "BUTTON", "Deband", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_DEBAND, Inst, Font);
+               Chk_Temporal   := Make_Child (Wnd, "BUTTON", "Temporal", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_TEMPORAL, Inst, Font);
+               Chk_Bilinear_C := Make_Child (Wnd, "BUTTON", "Smooth Chroma", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_BILINEAR_CH, Inst, Font);
+               Lbl_Vid_Fmt    := Make_Child (Wnd, "STATIC", "Fmt:", SS_LEFT, 0, ID_LBL_VID_FMT, Inst, Font);
+               Cmb_Vid_Fmt    := Make_Child
+                 (Wnd, "COMBOBOX", "",
+                  CBS_DROPDOWNLIST or CBS_HASSTRINGS or WS_VSCROLL or WS_TABSTOP,
+                  0, ID_CMB_VID_FMT, Inst, Font);
+               Add_Cmb (Cmb_Vid_Fmt, "AVI");
+               Add_Cmb (Cmb_Vid_Fmt, "Y4M");
+               Add_Cmb (Cmb_Vid_Fmt, "PNG");
+               Discard (SendMessageW (Cmb_Vid_Fmt, CB_SETCURSEL, 0, 0));
+
+               Chk_True_Peak := Make_Child (Wnd, "BUTTON", "Limit -1dB", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_TRUE_PEAK, Inst, Font);
+               Chk_Normalize := Make_Child (Wnd, "BUTTON", "Normalize", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_NORMALIZE, Inst, Font);
+               Chk_Noise_Shp := Make_Child (Wnd, "BUTTON", "Noise Shape", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_NOISE_SHAPE, Inst, Font);
+               Chk_PS1_Gauss := Make_Child (Wnd, "BUTTON", "PS1 Warm", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_PS1_GAUSS, Inst, Font);
+               Chk_WAV24     := Make_Child (Wnd, "BUTTON", "24-bit", BS_AUTOCHECKBOX or WS_TABSTOP, 0, ID_CHK_WAV24, Inst, Font);
             end;
 
             Lbl_Info     := Make_Child (Wnd, "STATIC", "No item selected.", SS_LEFT, 0, ID_INFO_LABEL, Inst, Font);
@@ -2036,7 +2135,11 @@ package body PSX.GUI.Window is
                elsif Ctrl_ID = ID_BTN_STOP_AUD and then Notify = BN_CLICKED then
                   PSX.GUI.Audio.Stop_Playback;
 
-               elsif (Ctrl_ID in ID_CHK_DEBLOCK | ID_CHK_DERING | ID_CHK_SHARPEN | ID_CHK_DC_REMOVE
+               elsif (Ctrl_ID in ID_CHK_DEBLOCK | ID_CHK_DERING | ID_CHK_SHARPEN
+                               | ID_CHK_ASPECT_43 | ID_CHK_CLAHE | ID_CHK_DEBAND
+                               | ID_CHK_BILINEAR_CH | ID_CHK_DC_REMOVE
+                               | ID_CHK_TRUE_PEAK | ID_CHK_NORMALIZE
+                               | ID_CHK_NOISE_SHAPE | ID_CHK_PS1_GAUSS
                       and then Notify = BN_CLICKED)
                  or else (Ctrl_ID in ID_CMB_SCALE | ID_CMB_AUD_RATE
                           and then Notify = CBN_SELCHANGE)
@@ -2050,11 +2153,15 @@ package body PSX.GUI.Window is
                      begin
                         if It.Kind = PSX.Index.Kind_Video_STR
                           and then Ctrl_ID in ID_CHK_DEBLOCK | ID_CHK_DERING
-                                            | ID_CHK_SHARPEN | ID_CMB_SCALE
+                                            | ID_CHK_SHARPEN | ID_CHK_ASPECT_43
+                                            | ID_CHK_CLAHE | ID_CHK_DEBAND
+                                            | ID_CHK_BILINEAR_CH | ID_CMB_SCALE
                         then
                            Request_Selected_Preview;
                         elsif It.Kind in PSX.Index.Kind_Audio_XA | PSX.Index.Kind_Audio_CDDA
-                          and then Ctrl_ID in ID_CHK_DC_REMOVE | ID_CMB_AUD_RATE
+                          and then Ctrl_ID in ID_CHK_DC_REMOVE | ID_CHK_TRUE_PEAK
+                                            | ID_CHK_NORMALIZE | ID_CHK_NOISE_SHAPE
+                                            | ID_CHK_PS1_GAUSS | ID_CMB_AUD_RATE
                         then
                            PSX.GUI.Audio.Stop_Playback;
                            Request_Selected_Preview;

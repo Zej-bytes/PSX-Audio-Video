@@ -583,17 +583,34 @@ is
                end if;
                PSX.Video.MDEC.Decode_Block (ZZ, Header.Q_Scale, Q_Matrix, MB.Y3);
 
-               PSX.Video.YCbCr.Blit_Macroblock_RGB24
-                 (MB           => MB,
-                  MB_Col       => MB_Col,
-                  MB_Row       => MB_Row,
-                  Frame_Width  => Width,
-                  Frame_Height => Height,
-                  Mode         => Chroma_Mode,
-                  RGB_Frame    => RGB_Out);
+               if Chroma_Mode = Chroma_Bilinear then
+                  PSX.Video.YCbCr.Stage_Macroblock_YCbCr420
+                    (MB           => MB,
+                     MB_Col       => MB_Col,
+                     MB_Row       => MB_Row,
+                     Frame_Width  => Width,
+                     Frame_Height => Height,
+                     Frame_Buf    => RGB_Out);
+               else
+                  PSX.Video.YCbCr.Blit_Macroblock_RGB24
+                    (MB           => MB,
+                     MB_Col       => MB_Col,
+                     MB_Row       => MB_Row,
+                     Frame_Width  => Width,
+                     Frame_Height => Height,
+                     Mode         => Chroma_Mode,
+                     RGB_Frame    => RGB_Out);
+               end if;
             end if;
          end loop;
       end loop;
+
+      if Chroma_Mode = Chroma_Bilinear then
+         PSX.Video.YCbCr.Convert_Staged_YCbCr_Bilinear_RGB24
+           (Frame_Width  => Width,
+            Frame_Height => Height,
+            Frame_Buf    => RGB_Out);
+      end if;
 
       Status := Ok;
    end Decode_Bitstream_RGB24;

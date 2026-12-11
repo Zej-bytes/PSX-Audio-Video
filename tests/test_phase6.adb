@@ -11,6 +11,7 @@ with PSX; use PSX;
 with PSX.Endian;
 with PSX.Audio;
 with PSX.Audio.Enhance;
+with PSX.Audio.SPU;
 with PSX.CD.ISO9660;
 with PSX.Image;
 with PSX.Video;
@@ -19,6 +20,8 @@ with PSX.Video.Color_LUT;
 with PSX.Video.STR;
 with PSX.Video.Enhance;
 with PSX.Output.AVI;
+with PSX.Output.WAV;
+with PSX.Output.Y4M;
 with PSX.Index;
 with PSX.IO.CUE;
 with PSX.IO.Disc;
@@ -375,7 +378,8 @@ package body Test_Phase6 is
          Sharpen_Amt  => 60,
          Scale        => PSX.Video.Enhance.Scale_2x,
          Scaler       => PSX.Video.Enhance.Kernel_Lanczos3,
-         Linear_Light => False);
+         Linear_Light => False,
+         others       => <>);
       Job.Payload     := new Byte_Array (0 .. BS_Len - 1);
       Job.Payload_Len := BS_Len;
       for I in 0 .. BS_Len - 1 loop
@@ -500,7 +504,7 @@ package body Test_Phase6 is
       end loop;
 
       PSX.Audio.Enhance.Init_Processor
-        (Proc, 37800, 2, (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_Native));
+        (Proc, 37800, 2, (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_Native, others => <>));
       PSX.Audio.Enhance.Process_Chunk (Proc, In_PCM, In_PCM'Length, Out_PCM, Got, St);
       Assert (St = Ok and then Got = In_PCM'Length, "DC blocker pass must succeed");
 
@@ -552,7 +556,7 @@ package body Test_Phase6 is
             In_PCM (F * 2 + 1) := -9876;
          end loop;
          PSX.Audio.Enhance.Init_Processor
-           (Proc, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => Target));
+           (Proc, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => Target, others => <>));
          PSX.Audio.Enhance.Process_Chunk (Proc, In_PCM, In_PCM'Length, Out_PCM, Got, St);
          Assert (St = Ok and then Got > 0, "Resampler DC chunk must succeed");
          PSX.Audio.Enhance.Flush_Processor (Proc, Flsh_PCM, Fl, St);
@@ -597,7 +601,7 @@ package body Test_Phase6 is
 
       --  Single-shot
       PSX.Audio.Enhance.Init_Processor
-        (Proc1, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (Proc1, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
       declare
          Tmp_M : I16_Array (0 .. 5999);
          Tmp_F : I16_Array (0 .. 63);
@@ -618,7 +622,7 @@ package body Test_Phase6 is
 
       --  Streaming in irregular small chunks (37, 73, 111 frames...)
       PSX.Audio.Enhance.Init_Processor
-        (Proc2, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (Proc2, Src_Rate, 2, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
       declare
          Pos   : Natural := 0;
          Step  : Natural := 37;
@@ -828,7 +832,8 @@ package body Test_Phase6 is
                Enhance => (Deblock => True, Dering => True, Sharpen => True,
                            Sharpen_Amt => 50, Scale => PSX.Video.Enhance.Scale_2x,
                            Scaler => PSX.Video.Enhance.Kernel_Lanczos3,
-                           Linear_Light => False));
+                           Linear_Light => False,
+                           others => <>));
             Assert (St = Ok and then W2 = 640 and then H2 = 352 and then RGB2 /= null,
                     "Enhanced 2x video preview must return 640x352");
             PSX.IO.Files.Free_Bytes (RGB2);
@@ -849,7 +854,7 @@ package body Test_Phase6 is
 
             PSX.App.Controller.Preview_Audio_From_Disc
               (Disc_Path, Aud_It, R2, C2, P2, N2, St,
-               Enhance => (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+               Enhance => (DC_Remove => True, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
             Assert (St = Ok and then R2 = 48000 and then N2 > N1,
                     "Enhanced 48kHz XA preview must resample to 48000 Hz");
             PSX.App.Controller.Free_PCM (P2);
@@ -885,6 +890,42 @@ package body Test_Phase6 is
             Assert (PSX.Endian.Read_U32_LE (AVI_Bytes.all, 212 + 88) = 48000,
                     "Enhanced AVI must report 48000 Hz resampled audio");
             PSX.IO.Files.Free_Bytes (AVI_Bytes);
+
+            --  4. Extract same STR video to archival .y4m + companion .wav with 4:3 CRT + Temporal + CLAHE + Deband
+            declare
+               Y4M_Opts : PSX.App.Controller.Export_Options;
+               Y4M_Path : constant String :=
+                 Out_Dir & "/item_000" & Character'Val (Character'Pos ('0') + Vid_It.ID) & "_"
+                 & PSX.IO.Index_File.Item_Display_Name (Vid_It) & ".y4m";
+               WAV_Path : constant String :=
+                 Out_Dir & "/item_000" & Character'Val (Character'Pos ('0') + Vid_It.ID) & "_"
+                 & PSX.IO.Index_File.Item_Display_Name (Vid_It) & ".wav";
+               Y4M_Bytes : PSX.IO.Files.Byte_Array_Access := null;
+               Hdr_Str   : String (1 .. 18) := (others => ' ');
+            begin
+               Y4M_Opts.Video_Fmt                  := PSX.App.Controller.Video_Y4M;
+               Y4M_Opts.Chroma                     := PSX.Video.Chroma_Bilinear;
+               Y4M_Opts.Video_Enh.Deblock          := True;
+               Y4M_Opts.Video_Enh.Dering           := True;
+               Y4M_Opts.Video_Enh.Aspect_4_3       := True;
+               Y4M_Opts.Video_Enh.Contrast_CLAHE   := True;
+               Y4M_Opts.Video_Enh.Deband           := True;
+               Y4M_Opts.Video_Enh.Temporal_Denoise := True;
+
+               PSX.App.Controller.Extract_Item (Disc_Path, Vid_It, Out_Dir, Y4M_Opts, Status => St);
+               Assert (St = Ok, "Archival Y4M + 4:3 + Temporal + CLAHE + Deband extract must succeed");
+               Assert (Ada.Directories.Exists (Y4M_Path) and then Ada.Directories.Exists (WAV_Path),
+                       "Y4M extraction must emit both .y4m video and companion .wav audio");
+               PSX.IO.Files.Read_Entire_File (Y4M_Path, Y4M_Bytes, St);
+               Assert (St = Ok and then Y4M_Bytes /= null and then Y4M_Bytes'Length > 320 * 240 * 3 * 2,
+                       "Y4M file must hold stream header + 2 full 320x240 4:4:4 frames");
+               for K in Hdr_Str'Range loop
+                  Hdr_Str (K) := Character'Val (Y4M_Bytes (K - 1));
+               end loop;
+               Assert (Hdr_Str = "YUV4MPEG2 W320 H24",
+                       "Y4M header must record 4:3 CRT corrected 320x240 dimensions");
+               PSX.IO.Files.Free_Bytes (Y4M_Bytes);
+            end;
          end;
       end;
 
@@ -1343,7 +1384,7 @@ package body Test_Phase6 is
       Changed : Natural := 0;
    begin
       PSX.Audio.Enhance.Init_Processor
-        (P1, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (P1, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
       PSX.Audio.Enhance.Process_Chunk (P1, In_DC, In_DC'Length, Out_A, G_A, St);
       Assert (St = Ok and then G_A > 0, "Dithered resample single-shot must succeed");
       PSX.Audio.Enhance.Flush_Processor (P1, Flsh_A, F_A, St);
@@ -1351,7 +1392,7 @@ package body Test_Phase6 is
 
       --  Chunk-split streaming must produce bit-exact identical dithered output
       PSX.Audio.Enhance.Init_Processor
-        (P2, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+        (P2, 37800, 2, (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
       declare
          Pos : Natural := 0;
          Tmp : I16_Array (0 .. 511);
@@ -1420,7 +1461,7 @@ package body Test_Phase6 is
 
          --  Reuse P1 after Init_Processor to verify zero stale state leakage
          PSX.Audio.Enhance.Init_Processor
-           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
          PSX.Audio.Enhance.Process_Chunk (P1, In_Hi, In_Hi'Length, Out_D, Got_D, St);
          Assert (St = Ok and then Got_D > 400, "96k->48k anti-aliased downsample must succeed");
          PSX.Audio.Enhance.Flush_Processor (P1, Fl_D, Got_F, St);
@@ -1441,7 +1482,7 @@ package body Test_Phase6 is
 
          --  Buffer/state reuse check: re-init P1 and overwrite Out_D with exact DC unity
          PSX.Audio.Enhance.Init_Processor
-           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000));
+           (P1, Src_R, 1, (DC_Remove => False, Dither => False, Target_Rate => PSX.Audio.Enhance.Rate_48000, others => <>));
          PSX.Audio.Enhance.Process_Chunk (P1, In_DC2, In_DC2'Length, Out_D, Got_D, St);
          Assert (St = Ok and then Got_D > 400, "Reused state/buffer DC downsample must succeed");
           for F in 0 .. Got_D - 1 loop
@@ -1452,7 +1493,7 @@ package body Test_Phase6 is
       --  3. Native-rate passthrough with Dither=True, DC_Remove=False must stay bit-exact
       declare
          Passthrough_Opts : constant PSX.Audio.Enhance.Audio_Enhance_Options :=
-           (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_Native);
+           (DC_Remove => False, Dither => True, Target_Rate => PSX.Audio.Enhance.Rate_Native, others => <>);
          In_Pass  : constant I16_Array (0 .. 15) :=
            (-32768, -12345, -1, 0, 1, 42, 1000, 32767,
             -100, 200, -300, 400, -500, 600, -700, 800);
@@ -1561,6 +1602,609 @@ package body Test_Phase6 is
       end loop;
    end Test_Video_Linear_Light_And_PSNR;
 
+   procedure Test_Video_Advanced_Enhancements_And_Y4M (T : in out Fixture) is
+      pragma Unreferenced (T);
+
+      function To_10Bit (V : I32) return U32 is
+      begin
+         if V < 0 then
+            return U32 (V + 1024) and 16#3FF#;
+         else
+            return U32 (V) and 16#3FF#;
+         end if;
+      end To_10Bit;
+   begin
+      --  1. Cross-macroblock bilinear chroma upsampling (32x16: MB0 Cr=-40, MB1 Cr=+40)
+      declare
+         W_BS    : BS_Bit_Writer;
+         BS_Len  : Natural;
+         RGB_Bil : Byte_Array (0 .. 32 * 16 * 3 - 1) := (others => 0);
+         St      : Status_Code;
+         H_V2    : constant PSX.Video.BS.BS_Header := (MDEC_Codes => 64, Q_Scale => 1, Version => 2);
+      begin
+         --  MB_Col = 0, MB_Row = 0: Cr = -40, Cb = 0, Y = 0
+         Emit_Bits (W_BS, To_10Bit (-40), 10); Emit_Bits (W_BS, 2#10#, 2);
+         Emit_Bits (W_BS, To_10Bit (0), 10);   Emit_Bits (W_BS, 2#10#, 2);
+         for Y_B in 1 .. 4 loop
+            Emit_Bits (W_BS, To_10Bit (0), 10); Emit_Bits (W_BS, 2#10#, 2);
+         end loop;
+         --  MB_Col = 1, MB_Row = 0: Cr = +40, Cb = 0, Y = 0
+         Emit_Bits (W_BS, To_10Bit (40), 10); Emit_Bits (W_BS, 2#10#, 2);
+         Emit_Bits (W_BS, To_10Bit (0), 10);  Emit_Bits (W_BS, 2#10#, 2);
+         for Y_B in 1 .. 4 loop
+            Emit_Bits (W_BS, To_10Bit (0), 10); Emit_Bits (W_BS, 2#10#, 2);
+         end loop;
+         Flush_Bits (W_BS, BS_Len);
+
+         PSX.Video.BS.Decode_Bitstream_RGB24
+           (W_BS.Buf, 0, BS_Len, H_V2, 32, 16,
+            (others => 1), PSX.Video.Chroma_Bilinear, RGB_Bil, St);
+         Assert (St = Ok, "Cross-MB bilinear BS decode must succeed");
+         declare
+            Row : constant Natural := 8 * 32 * 3;
+            R12 : constant U8 := RGB_Bil (Row + 12 * 3);
+            R15 : constant U8 := RGB_Bil (Row + 15 * 3);
+            R16 : constant U8 := RGB_Bil (Row + 16 * 3);
+            R19 : constant U8 := RGB_Bil (Row + 19 * 3);
+         begin
+            Assert (R15 > R12 and then R16 > R15 and then R19 > R16,
+                    "Cross-macroblock bilinear chroma must blend smoothly across x=15|16");
+         end;
+      end;
+
+      --  2. Q_Scale-adaptive deblocking: 36-level block seam untouched at Q=2, smoothed at Q=20
+      declare
+         Img_Lo : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+         Img_Hi : Byte_Array (0 .. 16 * 16 * 3 - 1) := (others => 0);
+      begin
+         for Y in 0 .. 15 loop
+            for X in 0 .. 15 loop
+               declare
+                  Idx : constant Natural := (Y * 16 + X) * 3;
+                  V   : constant U8 := (if X < 8 then 90 else 126);
+               begin
+                  Img_Lo (Idx .. Idx + 2) := (others => V);
+                  Img_Hi (Idx .. Idx + 2) := (others => V);
+               end;
+            end loop;
+         end loop;
+         PSX.Video.Enhance.Deblock_RGB24 (16, 16, Img_Lo, Q_Scale => 2);
+         PSX.Video.Enhance.Deblock_RGB24 (16, 16, Img_Hi, Q_Scale => 20);
+         declare
+            Row    : constant Natural := 4 * 16 * 3;
+            Gap_Lo : constant Integer :=
+              abs (Integer (Img_Lo (Row + 8 * 3)) - Integer (Img_Lo (Row + 7 * 3)));
+            Gap_Hi : constant Integer :=
+              abs (Integer (Img_Hi (Row + 8 * 3)) - Integer (Img_Hi (Row + 7 * 3)));
+         begin
+            Assert (Gap_Lo = 36 and then Gap_Hi < 22,
+                    "Q_Scale-adaptive deblocking must preserve 36-step at Q=2 and smooth it at Q=20");
+         end;
+      end;
+
+      --  3. 4:3 CRT aspect-ratio correction & unity DC gain on rational Resample_RGB24
+      declare
+         Opts_43 : PSX.Video.Enhance.Video_Enhance_Options := PSX.Video.Enhance.Default_Video_Enhance;
+         Out_W   : PSX.Image.Image_Dim;
+         Out_H   : PSX.Image.Image_Dim;
+         Src     : Byte_Array (0 .. 32 * 24 * 3 - 1) := (others => 0);
+         Tmp     : Byte_Array (0 .. 32 * 24 * 6 - 1) := (others => 0);
+         Dst     : Byte_Array (0 .. 32 * 24 * 3 - 1) := (others => 0);
+      begin
+         Opts_43.Aspect_4_3 := True;
+         Assert (PSX.Video.Enhance.Output_Width (320, 176, Opts_43) = 320
+                 and then PSX.Video.Enhance.Output_Height (320, 176, Opts_43) = 240,
+                 "4:3 CRT mode must stretch 320x176 -> 320x240");
+         Assert (PSX.Video.Enhance.Output_Width (320, 240, Opts_43) = 320
+                 and then PSX.Video.Enhance.Output_Height (320, 240, Opts_43) = 240,
+                 "4:3 CRT mode must keep native 4:3 320x240 unchanged");
+
+         --  Constant-color unity DC check on 32x18 -> 32x24 rational scaling
+         Out_W := PSX.Video.Enhance.Output_Width (32, 18, Opts_43);
+         Out_H := PSX.Video.Enhance.Output_Height (32, 18, Opts_43);
+         Assert (Out_W = 32 and then Out_H = 24, "32x18 must aspect-correct to 32x24");
+         for P in 0 .. 32 * 18 - 1 loop
+            Src (P * 3)     := 47;
+            Src (P * 3 + 1) := 133;
+            Src (P * 3 + 2) := 219;
+         end loop;
+         for K in PSX.Video.Enhance.Scaler_Kernel loop
+            PSX.Video.Enhance.Resample_RGB24
+              (32, 18, 32, 24, K, Src (0 .. 32 * 18 * 3 - 1), Tmp, Dst, Linear_Light => True);
+            for P in 0 .. 32 * 24 - 1 loop
+               Assert (Dst (P * 3) = 47
+                       and then Dst (P * 3 + 1) = 133
+                       and then Dst (P * 3 + 2) = 219,
+                       "Rational 4:3 Resample_RGB24 must preserve exact constant color unity DC");
+            end loop;
+         end loop;
+      end;
+
+      --  4. Hue-safe luminance CLAHE + Out-of-loop Deband
+      declare
+         W      : constant PSX.Image.Image_Dim := 32;
+         H      : constant PSX.Image.Image_Dim := 32;
+         Src    : Byte_Array (0 .. W * H * 3 - 1) := (others => 0);
+         Dst    : Byte_Array (0 .. W * H * 3 - 1) := (others => 0);
+         Min_O, Max_O : U8 := 0;
+      begin
+         --  Low-contrast neutral gray gradient (20 .. 83)
+         for Y in 0 .. H - 1 loop
+            for X in 0 .. W - 1 loop
+               declare
+                  Idx : constant Natural := (Y * W + X) * 3;
+                  V   : constant U8 := U8 (20 + (X * 2));
+               begin
+                  Src (Idx .. Idx + 2) := (others => V);
+               end;
+            end loop;
+         end loop;
+         PSX.Video.Enhance.CLAHE_RGB24 (W, H, Src, Dst);
+         Min_O := 255;
+         Max_O := 0;
+         for P in 0 .. W * H - 1 loop
+            Assert (Dst (P * 3) = Dst (P * 3 + 1) and then Dst (P * 3) = Dst (P * 3 + 2),
+                    "Luminance CLAHE must keep neutral gray strictly achromatic");
+            if Dst (P * 3) < Min_O then
+               Min_O := Dst (P * 3);
+            end if;
+            if Dst (P * 3) > Max_O then
+               Max_O := Dst (P * 3);
+            end if;
+         end loop;
+         Assert (Integer (Max_O) - Integer (Min_O) > 90,
+                 "CLAHE must expand low-contrast range beyond 62 levels");
+
+         --  Deband must leave flat solid color 100% bit-exact unchanged
+         Src := (others => 120);
+         PSX.Video.Enhance.Deband_RGB24 (W, H, 7, Src, Dst);
+         for I in Src'Range loop
+            Assert (Dst (I) = 120, "Deband must leave flat solid regions bit-exact unchanged");
+         end loop;
+      end;
+
+      --  5. 3-frame SAD-gated Temporal Filter (static flicker reduction + zero motion ghosting)
+      declare
+         W      : constant PSX.Image.Image_Dim := 16;
+         H      : constant PSX.Image.Image_Dim := 16;
+         Prev_F : constant Byte_Array (0 .. W * H * 3 - 1) := (others => 100);
+         Curr_F : Byte_Array (0 .. W * H * 3 - 1) := (others => 100);
+         Next_F : constant Byte_Array (0 .. W * H * 3 - 1) := (others => 100);
+         Dst_F  : Byte_Array (0 .. W * H * 3 - 1) := (others => 0);
+      begin
+         --  Left 8x8 block (x in 0..7, y in 0..7): +10 intra flicker on Curr -> must attenuate
+         --  Right 8x8 block (x in 8..15, y in 0..7): +100 true motion on Curr -> zero ghosting
+         for Y in 0 .. 7 loop
+            for X in 0 .. 7 loop
+               Curr_F ((Y * W + X) * 3 .. (Y * W + X) * 3 + 2) := (others => 110);
+            end loop;
+            for X in 8 .. 15 loop
+               Curr_F ((Y * W + X) * 3 .. (Y * W + X) * 3 + 2) := (others => 200);
+            end loop;
+         end loop;
+         PSX.Video.Enhance.Temporal_Filter_3_RGB24 (W, H, Prev_F, Curr_F, Next_F, Dst_F);
+         Assert (Dst_F ((4 * W + 4) * 3) < 108 and then Dst_F ((4 * W + 4) * 3) >= 100,
+                 "Temporal filter must attenuate static +10 block flicker");
+         Assert (Dst_F ((4 * W + 12) * 3) = 200,
+                 "Temporal filter must not ghost high-motion blocks (must remain exact 200)");
+         --  Unchanged bottom half must remain exact 100
+         Assert (Dst_F ((12 * W + 4) * 3) = 100,
+                 "Temporal filter must preserve identical static regions bit-exact");
+      end;
+
+      --  6. Pure-SPARK Y4M stream header + neutral gray zero-chroma YCbCr444 exactness
+      declare
+         Hdr   : Byte_Array (0 .. PSX.Output.Y4M.Max_Header_Size - 1);
+         Used  : Natural;
+         Exp   : constant String := "YUV4MPEG2 W320 H240 F15:1 Ip A1:1 C444 XCOLORRANGE=FULL" & ASCII.LF;
+         Gray  : Byte_Array (0 .. 256 * 3 - 1);
+         YUV   : Byte_Array (0 .. 256 * 3 - 1);
+      begin
+         PSX.Output.Y4M.Format_Stream_Header (320, 240, 15, 1, 1, 1, Hdr, Used);
+         Assert (Used = Exp'Length, "Y4M header length mismatch");
+         for I in 0 .. Exp'Length - 1 loop
+            Assert (Hdr (I) = Character'Pos (Exp (Exp'First + I)),
+                    "Y4M header byte mismatch");
+         end loop;
+
+         for V in 0 .. 255 loop
+            Gray (V * 3)     := U8 (V);
+            Gray (V * 3 + 1) := U8 (V);
+            Gray (V * 3 + 2) := U8 (V);
+         end loop;
+         PSX.Output.Y4M.Convert_RGB24_To_YCbCr444 (16, 16, Gray, YUV);
+         for V in 0 .. 255 loop
+            Assert (YUV (V) = U8 (V)
+                    and then YUV (256 + V) = 128
+                    and then YUV (512 + V) = 128,
+                    "Y4M Rec.601 full-range conversion must keep all 256 grays at exact (V, 128, 128)");
+         end loop;
+      end;
+   end Test_Video_Advanced_Enhancements_And_Y4M;
+
+   procedure Test_Audio_Advanced_Enhancements_And_WAV (T : in out Fixture) is
+      pragma Unreferenced (T);
+      use Ada.Numerics.Long_Elementary_Functions;
+   begin
+      --  1. Red Book CD-DA 50/15 us De-Emphasis: DC unity (0 dB) + 10 kHz attenuation (-7..-9 dB)
+      --     + CUE FLAGS PRE parsing
+      declare
+         Rate     : constant PSX.Audio.Sample_Rate_Hz := 44100;
+         N_F      : constant Natural := 2048;
+         In_DC    : constant I16_Array (0 .. N_F - 1) := (others => 10000);
+         In_10k   : I16_Array (0 .. N_F - 1);
+         Out_DC   : I16_Array (0 .. N_F - 1);
+         Out_10k  : I16_Array (0 .. N_F - 1);
+         Proc     : PSX.Audio.Enhance.Audio_Processor_State;
+         Got      : Natural;
+         St       : Status_Code;
+         Pow_In   : Long_Float := 0.0;
+         Pow_Out  : Long_Float := 0.0;
+         Gain_dB  : Long_Float;
+         Opts     : PSX.Audio.Enhance.Audio_Enhance_Options := PSX.Audio.Enhance.Default_Audio_Enhance;
+      begin
+         Opts.De_Emphasis := True;
+         PSX.Audio.Enhance.Init_Processor (Proc, Rate, 1, Opts);
+         PSX.Audio.Enhance.Process_Chunk (Proc, In_DC, N_F, Out_DC, Got, St);
+         Assert (St = Ok and then Got = N_F, "De-emphasis DC pass must succeed");
+         Assert (abs (I32 (Out_DC (N_F - 1)) - 10000) <= 2,
+                 "De-emphasis steady-state DC must remain unity (got"
+                 & I16'Image (Out_DC (N_F - 1)) & ")");
+
+         for I in 0 .. N_F - 1 loop
+            declare
+               V : constant Long_Float :=
+                 20000.0 * Sin (2.0 * Ada.Numerics.Pi * 10000.0 * Long_Float (I) / Long_Float (Rate));
+            begin
+               In_10k (I) := I16 (V);
+            end;
+         end loop;
+         PSX.Audio.Enhance.Init_Processor (Proc, Rate, 1, Opts);
+         PSX.Audio.Enhance.Process_Chunk (Proc, In_10k, N_F, Out_10k, Got, St);
+         Assert (St = Ok and then Got = N_F, "De-emphasis 10kHz pass must succeed");
+         for I in 256 .. N_F - 1 loop
+            Pow_In  := Pow_In + Long_Float (In_10k (I)) * Long_Float (In_10k (I));
+            Pow_Out := Pow_Out + Long_Float (Out_10k (I)) * Long_Float (Out_10k (I));
+         end loop;
+         Gain_dB := 10.0 * Log (Pow_Out / Pow_In, 10.0);
+         Assert (Gain_dB < -7.0 and then Gain_dB > -9.2,
+                 "De-emphasis at 10 kHz / 44.1 kHz must be ~ -8.08 dB (got"
+                 & Long_Float'Image (Gain_dB) & " dB)");
+
+         --  CUE FLAGS PRE parsing
+         declare
+            Cue_Path : constant String := "tmp_test_pre_emph.cue";
+            Cue_F    : Ada.Text_IO.File_Type;
+            Sheet    : PSX.IO.CUE.CUE_Sheet;
+            C_St     : Status_Code;
+         begin
+            Ada.Text_IO.Create (Cue_F, Ada.Text_IO.Out_File, Cue_Path);
+            Ada.Text_IO.Put_Line (Cue_F, "FILE ""game.bin"" BINARY");
+            Ada.Text_IO.Put_Line (Cue_F, "  TRACK 01 MODE2/2352");
+            Ada.Text_IO.Put_Line (Cue_F, "    INDEX 01 00:00:00");
+            Ada.Text_IO.Put_Line (Cue_F, "  TRACK 02 AUDIO");
+            Ada.Text_IO.Put_Line (Cue_F, "    FLAGS DCP PRE");
+            Ada.Text_IO.Put_Line (Cue_F, "    INDEX 01 01:00:00");
+            Ada.Text_IO.Put_Line (Cue_F, "  TRACK 03 AUDIO");
+            Ada.Text_IO.Put_Line (Cue_F, "    FLAGS DCP");
+            Ada.Text_IO.Put_Line (Cue_F, "    INDEX 01 02:00:00");
+            Ada.Text_IO.Close (Cue_F);
+            PSX.IO.CUE.Parse_File (Cue_Path, Sheet, C_St);
+            if Ada.Directories.Exists (Cue_Path) then
+               Ada.Directories.Delete_File (Cue_Path);
+            end if;
+            Assert (C_St = Ok and then Sheet.Track_Count = 3,
+                    "CUE with FLAGS PRE must parse cleanly");
+            Assert (not Sheet.Tracks (1).Has_Pre_Emphasis,
+                    "Track 01 data must not have Pre-Emphasis");
+            Assert (Sheet.Tracks (2).Has_Pre_Emphasis,
+                    "Track 02 with FLAGS DCP PRE must set Has_Pre_Emphasis");
+            Assert (not Sheet.Tracks (3).Has_Pre_Emphasis,
+                    "Track 03 without PRE must not set Has_Pre_Emphasis");
+         end;
+      end;
+
+      --  2. PS1 Hardware 3-Tap Gaussian Reconstruction LPF: exact DC unity + gentle Nyquist rolloff
+      declare
+         N_F    : constant Natural := 128;
+         In_DC  : constant I16_Array (0 .. N_F - 1) := (others => 7777);
+         In_Nyq : I16_Array (0 .. N_F - 1);
+         Out_B  : I16_Array (0 .. N_F + 31);
+         Fl_B   : I16_Array (0 .. 63);
+         Proc   : PSX.Audio.Enhance.Audio_Processor_State;
+         Got, Fl : Natural;
+         St     : Status_Code;
+         Opts   : PSX.Audio.Enhance.Audio_Enhance_Options := PSX.Audio.Enhance.Default_Audio_Enhance;
+      begin
+         Opts.PS1_Gaussian := True;
+         PSX.Audio.Enhance.Init_Processor (Proc, 37800, 1, Opts);
+         PSX.Audio.Enhance.Process_Chunk (Proc, In_DC, N_F, Out_B, Got, St);
+         Assert (St = Ok, "Gaussian DC chunk must succeed");
+         PSX.Audio.Enhance.Flush_Processor (Proc, Fl_B, Fl, St);
+         Assert (St = Ok and then Got + Fl = N_F, "Gaussian must preserve exact frame count");
+         for I in 0 .. Got - 1 loop
+            Assert (Out_B (I) = 7777, "PS1 Gaussian LPF must preserve exact DC unity");
+         end loop;
+         for I in 0 .. Fl - 1 loop
+            Assert (Fl_B (I) = 7777, "PS1 Gaussian flush must preserve exact DC unity");
+         end loop;
+
+         for I in 0 .. N_F - 1 loop
+            In_Nyq (I) := (if I mod 2 = 0 then 10000 else -10000);
+         end loop;
+         PSX.Audio.Enhance.Init_Processor (Proc, 37800, 1, Opts);
+         PSX.Audio.Enhance.Process_Chunk (Proc, In_Nyq, N_F, Out_B, Got, St);
+         Assert (St = Ok and then Got > 32, "Gaussian Nyquist chunk must succeed");
+         --  Expected Nyquist gain: (13500 - 2884) / 16384 = 0.64795 -> ~6480
+         Assert (abs (abs I32 (Out_B (64)) - 6480) <= 5,
+                 "PS1 Gaussian Nyquist gain must match ~ -3.77 dB (got"
+                 & I16'Image (Out_B (64)) & ")");
+      end;
+
+      --  3. 3rd-Order Wannamaker Psychoacoustic Noise Shaper: chunk invariance + 4 kHz notch
+      declare
+         N_F      : constant Natural := 4096;
+         In_DC    : constant I16_Array (0 .. N_F - 1) := (others => 1000);
+         Out_Shp  : I16_Array (0 .. N_F + 64);
+         Out_Flat : I16_Array (0 .. N_F + 64);
+         Out_Str  : I16_Array (0 .. N_F + 64);
+         P_Shp, P_Flat, P_Str : PSX.Audio.Enhance.Audio_Processor_State;
+         G_S, G_F, G_Str : Natural;
+         St       : Status_Code;
+         Opts_Shp : PSX.Audio.Enhance.Audio_Enhance_Options := PSX.Audio.Enhance.Default_Audio_Enhance;
+         Opts_Flt : PSX.Audio.Enhance.Audio_Enhance_Options := PSX.Audio.Enhance.Default_Audio_Enhance;
+         Cos_S, Sin_S, Cos_F, Sin_F : Long_Float := 0.0;
+         Pow_Shp_4k, Pow_Flt_4k : Long_Float;
+      begin
+         --  Use PS1_Gaussian (exact DC unity) as active DSP stage so noise shaping engages on DC=1000
+         Opts_Shp.PS1_Gaussian := True;
+         Opts_Shp.Noise_Shape  := True;
+         Opts_Flt.PS1_Gaussian := True;
+         Opts_Flt.Dither       := True;
+
+         PSX.Audio.Enhance.Init_Processor (P_Shp, 44100, 1, Opts_Shp);
+         PSX.Audio.Enhance.Process_Chunk (P_Shp, In_DC, N_F, Out_Shp, G_S, St);
+         Assert (St = Ok and then G_S > 4000, "Noise-shaped pass must succeed");
+
+         PSX.Audio.Enhance.Init_Processor (P_Flat, 44100, 1, Opts_Flt);
+         PSX.Audio.Enhance.Process_Chunk (P_Flat, In_DC, N_F, Out_Flat, G_F, St);
+         Assert (St = Ok and then G_F = G_S, "HP-TPDF reference pass must succeed");
+
+         --  Chunk-streaming bit-exact invariance
+         PSX.Audio.Enhance.Init_Processor (P_Str, 44100, 1, Opts_Shp);
+         declare
+            Pos : Natural := 0;
+            Tmp : I16_Array (0 .. 255);
+            Got : Natural;
+         begin
+            G_Str := 0;
+            while Pos < N_F loop
+               declare
+                  Take : constant Natural := Natural'Min (97, N_F - Pos);
+                  Chk  : constant I16_Array (0 .. Take - 1) := (others => 1000);
+               begin
+                  PSX.Audio.Enhance.Process_Chunk (P_Str, Chk, Take, Tmp, Got, St);
+                  Assert (St = Ok, "Streamed noise-shaped chunk must succeed");
+                  for I in 0 .. Got - 1 loop
+                     Out_Str (G_Str + I) := Tmp (I);
+                  end loop;
+                  G_Str := G_Str + Got;
+                  Pos   := Pos + Take;
+               end;
+            end loop;
+         end;
+         Assert (G_Str = G_S, "Noise shaper streaming length must match");
+         for I in 0 .. G_S - 1 loop
+            Assert (Out_Str (I) = Out_Shp (I),
+                    "Wannamaker noise shaper must be bit-exact chunk-invariant");
+            Assert (abs (I32 (Out_Shp (I)) - 1000) <= 5,
+                    "Wannamaker noise shaper error must remain tightly bounded");
+         end loop;
+
+         --  DFT power at 4 kHz (sensitive ear band): Wannamaker notch must be >10 dB below HP-TPDF
+         for I in 256 .. G_S - 1 loop
+            declare
+               Ang : constant Long_Float := 2.0 * Ada.Numerics.Pi * 4000.0 * Long_Float (I) / 44100.0;
+               ES  : constant Long_Float := Long_Float (I32 (Out_Shp (I)) - 1000);
+               EF  : constant Long_Float := Long_Float (I32 (Out_Flat (I)) - 1000);
+            begin
+               Cos_S := Cos_S + ES * Cos (Ang);
+               Sin_S := Sin_S + ES * Sin (Ang);
+               Cos_F := Cos_F + EF * Cos (Ang);
+               Sin_F := Sin_F + EF * Sin (Ang);
+            end;
+         end loop;
+         Pow_Shp_4k := Cos_S * Cos_S + Sin_S * Sin_S;
+         Pow_Flt_4k := Cos_F * Cos_F + Sin_F * Sin_F;
+         Assert (Pow_Shp_4k * 10.0 < Pow_Flt_4k,
+                 "3rd-order Wannamaker shaper must suppress 4 kHz noise floor by >10 dB below HP-TPDF");
+      end;
+
+      --  4. Stereo-linked 16-frame lookahead -1.0 dBTP True-Peak Limiter
+      declare
+         N_F    : constant Natural := 3072;
+         In_St  : I16_Array (0 .. N_F * 2 - 1);
+         Out_St : I16_Array (0 .. N_F * 2 + 64);
+         Fl_St  : I16_Array (0 .. 128);
+         Proc   : PSX.Audio.Enhance.Audio_Processor_State;
+         Got, Fl : Natural;
+         St     : Status_Code;
+         Opts   : PSX.Audio.Enhance.Audio_Enhance_Options := PSX.Audio.Enhance.Default_Audio_Enhance;
+         Max_Abs : I32 := 0;
+      begin
+         Opts.True_Peak := True;
+         --  Left at full scale (+32767), Right at exact half (+16384) -> stereo ratio must stay ~2:1
+         for F in 0 .. N_F - 1 loop
+            In_St (F * 2)     := 32767;
+            In_St (F * 2 + 1) := 16384;
+         end loop;
+         PSX.Audio.Enhance.Init_Processor (Proc, 44100, 2, Opts);
+         PSX.Audio.Enhance.Process_Chunk (Proc, In_St, In_St'Length, Out_St, Got, St);
+         Assert (St = Ok, "Limiter chunk must succeed");
+         PSX.Audio.Enhance.Flush_Processor (Proc, Fl_St, Fl, St);
+         Assert (St = Ok and then Got + Fl = N_F * 2,
+                 "True-peak limiter + flush must preserve exact stereo sample count");
+         for I in 0 .. Got - 1 loop
+            if abs I32 (Out_St (I)) > Max_Abs then
+               Max_Abs := abs I32 (Out_St (I));
+            end if;
+         end loop;
+         for I in 0 .. Fl - 1 loop
+            if abs I32 (Fl_St (I)) > Max_Abs then
+               Max_Abs := abs I32 (Fl_St (I));
+            end if;
+         end loop;
+         Assert (Max_Abs <= 29_210 and then Max_Abs >= 29_100,
+                 "True-peak limiter must hold full-scale signal at -1.0 dBTP (~29204, got"
+                 & I32'Image (Max_Abs) & ")");
+         --  Verify stereo linking on steady-state frame 2500: L ~ 29204, R ~ 14602 (exact 2:1 ratio)
+         declare
+            L_Val : constant I32 := I32 (Out_St (5000));
+            R_Val : constant I32 := I32 (Out_St (5001));
+         begin
+            Assert (abs (L_Val - 2 * R_Val) <= 3,
+                    "Stereo-linked limiter must preserve exact L/R image balance (L="
+                    & I32'Image (L_Val) & ", R=" & I32'Image (R_Val) & ")");
+         end;
+      end;
+
+      --  5. Pure-integer ITU-R BS.1770-4 K-Weighted LUFS Normalizer (-16.0 LUFS target)
+      declare
+         Rate     : constant PSX.Audio.Sample_Rate_Hz := 44100;
+         N_F      : constant Natural := 4410;
+         Quiet_P  : I16_Array (0 .. N_F * 2 - 1);
+         Loud_P   : I16_Array (0 .. N_F * 2 - 1);
+         Silent_P : constant I16_Array (0 .. N_F * 2 - 1) := (others => 0);
+         M_Q, M_L, M_S : PSX.Audio.Enhance.LUFS_Meter_State;
+         G_Q, G_L, G_S : PSX.Audio.Enhance.Gain_Scale_Q14;
+      begin
+         for F in 0 .. N_F - 1 loop
+            declare
+               S : constant Long_Float :=
+                 Sin (2.0 * Ada.Numerics.Pi * 1000.0 * Long_Float (F) / Long_Float (Rate));
+            begin
+               Quiet_P (F * 2)     := I16 (1500.0 * S);
+               Quiet_P (F * 2 + 1) := I16 (1500.0 * S);
+               Loud_P (F * 2)      := I16 (28000.0 * S);
+               Loud_P (F * 2 + 1)  := I16 (28000.0 * S);
+            end;
+         end loop;
+         PSX.Audio.Enhance.Init_LUFS_Meter (M_Q, Rate, 2);
+         PSX.Audio.Enhance.Feed_LUFS_Chunk (M_Q, Quiet_P, Quiet_P'Length);
+         G_Q := PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (M_Q);
+
+         PSX.Audio.Enhance.Init_LUFS_Meter (M_L, Rate, 2);
+         PSX.Audio.Enhance.Feed_LUFS_Chunk (M_L, Loud_P, Loud_P'Length);
+         G_L := PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (M_L);
+
+         PSX.Audio.Enhance.Init_LUFS_Meter (M_S, Rate, 2);
+         PSX.Audio.Enhance.Feed_LUFS_Chunk (M_S, Silent_P, Silent_P'Length);
+         G_S := PSX.Audio.Enhance.Compute_Normalize_Gain_Q14 (M_S);
+
+         Assert (G_Q > PSX.Audio.Enhance.Unity_Gain_Q14,
+                 "LUFS normalizer must boost quiet track (got Q14=" & I32'Image (G_Q) & ")");
+         Assert (G_L < PSX.Audio.Enhance.Unity_Gain_Q14,
+                 "LUFS normalizer must attenuate loud track (got Q14=" & I32'Image (G_L) & ")");
+         Assert (G_S = PSX.Audio.Enhance.Unity_Gain_Q14,
+                 "LUFS normalizer must return unity gain on silence");
+      end;
+
+      --  6. 24-bit WAV + SPU Scan_Stream_Loop + RIFF smpl & LIST INFO + end-to-end VAG -> 24-bit WAV
+      declare
+         Vag_Path : constant String := "tmp_test_loop.vag";
+         Wav_Path : constant String := "tmp_test_loop_24.wav";
+         Vag_Buf  : Byte_Array (0 .. 48 + 3 * 16 - 1) := (others => 0);
+         Loop_Inf : PSX.Audio.SPU.Loop_Info;
+         Opts     : PSX.App.Controller.Export_Options;
+         St       : Status_Code;
+         Wav_Data : PSX.IO.Files.Byte_Array_Access := null;
+      begin
+         --  Build valid 48-byte VAG header ("VAGp", 3 SPU blocks = 48 bytes, 22050 Hz, name "SFX_LOOP")
+         Vag_Buf (0) := Character'Pos ('V');
+         Vag_Buf (1) := Character'Pos ('A');
+         Vag_Buf (2) := Character'Pos ('G');
+         Vag_Buf (3) := Character'Pos ('p');
+         PSX.Endian.Write_U32_BE (Vag_Buf, 12, 48);
+         PSX.Endian.Write_U32_BE (Vag_Buf, 16, 22050);
+         declare
+            Nm : constant String := "SFX_LOOP";
+         begin
+            for I in Nm'Range loop
+               Vag_Buf (32 + I - Nm'First) := Character'Pos (Nm (I));
+            end loop;
+         end;
+         --  Block 0: normal; Block 1: Loop_Start (0x04); Block 2: Loop_End + Loop_Repeat (0x03)
+         Vag_Buf (48 + 0 * 16 + 1) := 16#00#;
+         Vag_Buf (48 + 1 * 16 + 1) := 16#04#;
+         Vag_Buf (48 + 1 * 16 + 2) := 16#21#; -- non-zero nibbles
+         Vag_Buf (48 + 2 * 16 + 1) := 16#03#;
+         Vag_Buf (48 + 2 * 16 + 2) := 16#12#;
+
+         PSX.Audio.SPU.Scan_Stream_Loop (Vag_Buf, 48, 48, Loop_Inf);
+         Assert (Loop_Inf.Has_Loop
+                 and then Loop_Inf.Loop_Start = 28
+                 and then Loop_Inf.Loop_End = 83,
+                 "SPU Scan_Stream_Loop must find exact hardware loop [28 .. 83]");
+
+         PSX.IO.Files.Write_Entire_File (Vag_Path, Vag_Buf, St);
+         Assert (St = Ok, "Writing temp VAG must succeed");
+
+         Opts.Audio_Enh.Bits_24      := True;
+         Opts.Audio_Enh.PS1_Gaussian := True;
+         Opts.Audio_Enh.True_Peak    := True;
+         PSX.App.Controller.Convert_Standalone (Vag_Path, Wav_Path, Opts, null, null, St);
+         Assert (St = Ok, "Convert_Standalone VAG -> 24-bit WAV must succeed");
+
+         PSX.IO.Files.Read_Entire_File (Wav_Path, Wav_Data, St);
+         if Ada.Directories.Exists (Vag_Path) then
+            Ada.Directories.Delete_File (Vag_Path);
+         end if;
+         if Ada.Directories.Exists (Wav_Path) then
+            Ada.Directories.Delete_File (Wav_Path);
+         end if;
+
+         Assert (St = Ok and then Wav_Data /= null and then Wav_Data'Length > 120,
+                 "Output 24-bit WAV must exist with trailing smpl + LIST INFO chunks");
+         --  Verify 24-bit PCM WAV header fields
+         Assert (PSX.Endian.Read_U16_LE (Wav_Data.all, 20) = 1
+                 and then PSX.Endian.Read_U16_LE (Wav_Data.all, 22) = 1
+                 and then PSX.Endian.Read_U32_LE (Wav_Data.all, 24) = 22050
+                 and then PSX.Endian.Read_U16_LE (Wav_Data.all, 32) = 3
+                 and then PSX.Endian.Read_U16_LE (Wav_Data.all, 34) = 24,
+                 "24-bit WAV header must report PCM, 1ch, 22050 Hz, BlockAlign=3, Bits=24");
+         --  Verify RIFF size matches actual file size - 8
+         Assert (PSX.Endian.Read_U32_LE (Wav_Data.all, 4) = U32 (Wav_Data'Length - 8),
+                 "RIFF chunk size must match exact file length including smpl + LIST INFO");
+         --  Verify smpl chunk and LIST INFO chunk presence after data
+         declare
+            Data_Len  : constant Natural := Natural (PSX.Endian.Read_U32_LE (Wav_Data.all, 40));
+            Smpl_Off  : constant Natural := 44 + Data_Len + (Data_Len mod 2);
+            List_Off  : constant Natural := Smpl_Off + PSX.Output.WAV.SMPL_Chunk_Size;
+         begin
+            Assert (Data_Len = 84 * 3, "24-bit mono 84-sample VAG data must be 252 bytes");
+            Assert (Smpl_Off + PSX.Output.WAV.SMPL_Chunk_Size <= Wav_Data'Length
+                    and then Wav_Data (Smpl_Off)     = Character'Pos ('s')
+                    and then Wav_Data (Smpl_Off + 1) = Character'Pos ('m')
+                    and then Wav_Data (Smpl_Off + 2) = Character'Pos ('p')
+                    and then Wav_Data (Smpl_Off + 3) = Character'Pos ('l')
+                    and then PSX.Endian.Read_U32_LE (Wav_Data.all, Smpl_Off + 52) = 28
+                    and then PSX.Endian.Read_U32_LE (Wav_Data.all, Smpl_Off + 56) = 83,
+                    "smpl chunk must preserve exact loop points 28..83");
+            Assert (List_Off + 12 <= Wav_Data'Length
+                    and then Wav_Data (List_Off)     = Character'Pos ('L')
+                    and then Wav_Data (List_Off + 1) = Character'Pos ('I')
+                    and then Wav_Data (List_Off + 2) = Character'Pos ('S')
+                    and then Wav_Data (List_Off + 3) = Character'Pos ('T')
+                    and then Wav_Data (List_Off + 8) = Character'Pos ('I')
+                    and then Wav_Data (List_Off + 9) = Character'Pos ('N')
+                    and then Wav_Data (List_Off + 10) = Character'Pos ('F')
+                    and then Wav_Data (List_Off + 11) = Character'Pos ('O'),
+                    "LIST INFO metadata chunk must follow smpl chunk cleanly");
+         end;
+         PSX.IO.Files.Free_Bytes (Wav_Data);
+      end;
+   end Test_Audio_Advanced_Enhancements_And_WAV;
+
    function Suite return AUnit.Test_Suites.Access_Test_Suite is
       S : constant AUnit.Test_Suites.Access_Test_Suite := AUnit.Test_Suites.New_Suite;
    begin
@@ -1588,6 +2232,10 @@ package body Test_Phase6 is
                                  Test_CDDA_MultiTrack_And_TIM_Filter'Access));
       S.Add_Test (Caller.Create ("Malformed STR, Untrusted Index & Tabbed CUE Parsing",
                                  Test_Malformed_STR_And_Index'Access));
+      S.Add_Test (Caller.Create ("Cross-MB Chroma, Q-Adaptive Deblock, 4:3, CLAHE, Deband, MCTF & Y4M",
+                                 Test_Video_Advanced_Enhancements_And_Y4M'Access));
+      S.Add_Test (Caller.Create ("Audio De-Emph, PS1 Gaussian, Wannamaker, True-Peak, LUFS, 24-bit WAV & smpl",
+                                 Test_Audio_Advanced_Enhancements_And_WAV'Access));
       return S;
    end Suite;
 

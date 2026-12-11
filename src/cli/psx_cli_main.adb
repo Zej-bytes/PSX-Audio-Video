@@ -34,7 +34,7 @@ procedure PSX_CLI_Main is
       TIO.Put_Line ("  psxdec_cli convert <input.tim|.vag|.bs|.str|.xa> -o <output> [options]");
       TIO.Put_Line ("Options:");
       TIO.Put_Line ("  --jobs N                   Worker thread count (default: auto CPU cores)");
-      TIO.Put_Line ("  --vfmt avi|png|bmp         Video output format (default: avi)");
+      TIO.Put_Line ("  --vfmt avi|png|bmp|y4m     Video output format (default: avi)");
       TIO.Put_Line ("  --ifmt png|bmp             Image output format (default: png)");
       TIO.Put_Line ("  --palette N                TIM CLUT palette index (default: 0)");
       TIO.Put_Line ("  --chroma nearest|bilinear  MDEC 4:2:0 chroma upsampling");
@@ -46,9 +46,19 @@ procedure PSX_CLI_Main is
       TIO.Put_Line ("  --scale 1x|2x|3x|4x        Separable spatial upscaling (default: 1x)");
       TIO.Put_Line ("  --scaler lanczos|bicubic   Upscaling kernel: Lanczos-3 or Catmull-Rom (default: lanczos)");
       TIO.Put_Line ("  --linear-light             12-bit linear-light sRGB upscaling (IEC 61966-2-1)");
+      TIO.Put_Line ("  --aspect-4-3               4:3 CRT aspect-ratio correction via rational scaling");
+      TIO.Put_Line ("  --clahe                    Hue-safe luminance-only 4x4 tile CLAHE contrast");
+      TIO.Put_Line ("  --deband                   Out-of-loop gradient de-banding with TPDF dither");
+      TIO.Put_Line ("  --temporal                 3-frame SAD-gated temporal flicker reduction (MCTF)");
       TIO.Put_Line ("Audio Enhancements (all OFF by default):");
       TIO.Put_Line ("  --dc-remove                DC-offset removal + boundary micro-fade de-clicking");
       TIO.Put_Line ("  --dither                   High-pass TPDF dither during audio processing");
+      TIO.Put_Line ("  --noise-shape              3rd-order Wannamaker psychoacoustic noise-shaped dither");
+      TIO.Put_Line ("  --de-emphasis              Red Book CD-DA 50/15 us shelving de-emphasis filter");
+      TIO.Put_Line ("  --ps1-gaussian             PS1 hardware 3-tap Gaussian reconstruction LPF");
+      TIO.Put_Line ("  --limit                    Stereo-linked -1.0 dBTP lookahead true-peak limiter");
+      TIO.Put_Line ("  --normalize                2-pass ITU-R BS.1770 K-weighted -16 LUFS normalization");
+      TIO.Put_Line ("  --wav24                    Export 24-bit PCM WAV archival audio");
       TIO.Put_Line ("  --resample native|44100|48000  Windowed-sinc band-limited audio resampler");
    end Print_Usage;
 
@@ -169,6 +179,8 @@ begin
                      Opts.Video_Fmt := PSX.App.Controller.Video_BMP_Seq;
                   elsif V = "avi" then
                      Opts.Video_Fmt := PSX.App.Controller.Video_AVI_RGB24;
+                  elsif V = "y4m" then
+                     Opts.Video_Fmt := PSX.App.Controller.Video_Y4M;
                   else
                      TIO.Put_Line (TIO.Standard_Error, "Invalid --vfmt value: " & CLI.Argument (I + 1));
                      CLI.Set_Exit_Status (CLI.Failure);
@@ -269,11 +281,41 @@ begin
             elsif A = "--linear-light" then
                Opts.Video_Enh.Linear_Light := True;
                I := I + 1;
+            elsif A = "--aspect-4-3" or else A = "--aspect-43" then
+               Opts.Video_Enh.Aspect_4_3 := True;
+               I := I + 1;
+            elsif A = "--clahe" then
+               Opts.Video_Enh.Contrast_CLAHE := True;
+               I := I + 1;
+            elsif A = "--deband" then
+               Opts.Video_Enh.Deband := True;
+               I := I + 1;
+            elsif A = "--temporal" then
+               Opts.Video_Enh.Temporal_Denoise := True;
+               I := I + 1;
             elsif A = "--dc-remove" then
                Opts.Audio_Enh.DC_Remove := True;
                I := I + 1;
             elsif A = "--dither" then
                Opts.Audio_Enh.Dither := True;
+               I := I + 1;
+            elsif A = "--noise-shape" then
+               Opts.Audio_Enh.Noise_Shape := True;
+               I := I + 1;
+            elsif A = "--de-emphasis" then
+               Opts.Audio_Enh.De_Emphasis := True;
+               I := I + 1;
+            elsif A = "--ps1-gaussian" then
+               Opts.Audio_Enh.PS1_Gaussian := True;
+               I := I + 1;
+            elsif A = "--limit" then
+               Opts.Audio_Enh.True_Peak := True;
+               I := I + 1;
+            elsif A = "--normalize" then
+               Opts.Audio_Enh.Normalize := True;
+               I := I + 1;
+            elsif A = "--wav24" then
+               Opts.Audio_Enh.Bits_24 := True;
                I := I + 1;
             elsif A = "--resample" and then I < CLI.Argument_Count then
                declare

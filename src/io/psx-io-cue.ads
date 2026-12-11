@@ -14,11 +14,12 @@ package PSX.IO.CUE is
       Track_Unknown);
 
    type CUE_Track is record
-      Number      : Positive := 1;
-      Kind        : Track_Kind := Track_Unknown;
-      Data_File   : Unbounded_String := Null_Unbounded_String;
-      Start_MSF   : PSX.CD.MSF_Address := (0, 0, 0);
-      Start_LBA   : Natural := 0;
+      Number           : Positive := 1;
+      Kind             : Track_Kind := Track_Unknown;
+      Data_File        : Unbounded_String := Null_Unbounded_String;
+      Start_MSF        : PSX.CD.MSF_Address := (0, 0, 0);
+      Start_LBA        : Natural := 0;
+      Has_Pre_Emphasis : Boolean := False;
    end record;
 
    type Track_Array is array (Positive range <>) of CUE_Track;

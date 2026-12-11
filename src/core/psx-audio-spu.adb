@@ -115,6 +115,48 @@ is
       end loop;
    end Decode_Block_Samples;
 
+   procedure Scan_Stream_Loop
+     (Data         : Byte_Array;
+      Start_Offset : Natural;
+      Byte_Len     : Natural;
+      Info         : out Loop_Info)
+   is
+      Num_Blocks : constant Natural := Byte_Len / SPU_Block_Bytes;
+      Have_Start : Boolean := False;
+      Start_Smp  : U32 := 0;
+   begin
+      Info := (Has_Loop => False, Loop_Start => 0, Loop_End => 0);
+
+      for B in 0 .. Num_Blocks - 1 loop
+         pragma Loop_Invariant (U64 (B) * U64 (Samples_Per_Block) <= U64 (U32'Last));
+         pragma Loop_Invariant (if Have_Start then Start_Smp <= U32 (B) * U32 (Samples_Per_Block));
+         declare
+            Off    : constant Natural := Start_Offset + B * SPU_Block_Bytes;
+            Flag_B : constant U8 := Data (Off + 1);
+            Is_End : constant Boolean := (Flag_B and 16#01#) /= 0;
+            Is_Rep : constant Boolean := (Flag_B and 16#02#) /= 0;
+            Is_St  : constant Boolean := (Flag_B and 16#04#) /= 0;
+            Blk_S0 : constant U64 := U64 (B) * U64 (Samples_Per_Block);
+            Blk_S1 : constant U64 := Blk_S0 + U64 (Samples_Per_Block - 1);
+         begin
+            exit when Blk_S1 > U64 (U32'Last);
+            if Is_St and then not Have_Start then
+               Start_Smp  := U32 (Blk_S0);
+               Have_Start := True;
+            end if;
+            if Is_End then
+               if Is_Rep then
+                  Info :=
+                    (Has_Loop   => True,
+                     Loop_Start => (if Have_Start then Start_Smp else 0),
+                     Loop_End   => U32 (Blk_S1));
+               end if;
+               exit;
+            end if;
+         end;
+      end loop;
+   end Scan_Stream_Loop;
+
    procedure Decode_Block
      (Data       : Byte_Array;
       Offset     : Natural;

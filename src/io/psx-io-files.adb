@@ -2,7 +2,6 @@ with Ada.Directories;
 with Ada.Streams;
 with Ada.Unchecked_Deallocation;
 with PSX.Endian;
-with PSX.Output.WAV;
 
 package body PSX.IO.Files is
 
@@ -127,11 +126,12 @@ package body PSX.IO.Files is
    end Write_Entire_File;
 
    procedure Open_WAV
-     (W           : in out WAV_Writer;
-      Path        : String;
-      Sample_Rate : PSX.Audio.Sample_Rate_Hz;
-      Channels    : PSX.Audio.Channel_Count;
-      Status      : out Status_Code)
+     (W               : in out WAV_Writer;
+      Path            : String;
+      Sample_Rate     : PSX.Audio.Sample_Rate_Hz;
+      Channels        : PSX.Audio.Channel_Count;
+      Status          : out Status_Code;
+      Bits_Per_Sample : PSX.Output.WAV.WAV_Bit_Depth := 16)
    is
       Hdr : Byte_Array (0 .. PSX.Output.WAV.WAV_Header_Size - 1);
       St  : Status_Code;
@@ -140,12 +140,21 @@ package body PSX.IO.Files is
          Close_WAV (W, St);
       end if;
       SIO.Create (W.File, SIO.Out_File, Path);
-      W.Opened      := True;
-      W.Sample_Rate := Sample_Rate;
-      W.Channels    := Channels;
-      W.Data_Bytes  := 0;
+      W.Opened          := True;
+      W.Sample_Rate     := Sample_Rate;
+      W.Channels        := Channels;
+      W.Bits_Per_Sample := Bits_Per_Sample;
+      W.Data_Bytes      := 0;
+      W.Has_Loop        := False;
+      W.Loop_Start      := 0;
+      W.Loop_End        := 0;
+      W.Has_Meta        := False;
+      W.Meta_Title      := Ada.Strings.Unbounded.Null_Unbounded_String;
+      W.Meta_Product    := Ada.Strings.Unbounded.Null_Unbounded_String;
+      W.Meta_Track      := Ada.Strings.Unbounded.Null_Unbounded_String;
 
-      PSX.Output.WAV.Write_Header (Sample_Rate, Channels, 0, Hdr, St);
+      PSX.Output.WAV.Write_Header
+        (Sample_Rate, Channels, 0, Hdr, St, Bits_Per_Sample => Bits_Per_Sample);
       if St /= Ok then
          SIO.Close (W.File);
          W.Opened := False;
@@ -173,7 +182,7 @@ package body PSX.IO.Files is
       Used : Natural;
       St   : Status_Code;
    begin
-      if not W.Opened then
+      if not W.Opened or else W.Bits_Per_Sample /= 16 then
          Status := IO_Error;
          return;
       end if;
@@ -206,15 +215,119 @@ package body PSX.IO.Files is
          Status := IO_Error;
    end Write_WAV_Samples;
 
+   procedure Write_WAV_Samples_24
+     (W       : in out WAV_Writer;
+      Samples : I32_Array;
+      Count   : Natural;
+      Status  : out Status_Code)
+   is
+      Buf  : Byte_Array_Access := null;
+      Used : Natural;
+      St   : Status_Code;
+   begin
+      if not W.Opened or else W.Bits_Per_Sample /= 24 then
+         Status := IO_Error;
+         return;
+      end if;
+      if Count = 0 then
+         Status := Ok;
+         return;
+      end if;
+      if Samples'First /= 0 or else Count > Samples'Length or else Count > Natural'Last / 3 then
+         Status := Out_Of_Range;
+         return;
+      end if;
+      if U32'Last - W.Data_Bytes < U32 (Count) * 3 then
+         Status := Out_Of_Range;
+         return;
+      end if;
+      Buf := new Byte_Array (0 .. Count * 3 - 1);
+      PSX.Output.WAV.Serialize_PCM24 (Samples, Count, Buf.all, Used, St);
+      if St /= Ok then
+         Free_Bytes (Buf);
+         Status := St;
+         return;
+      end if;
+      Write_Raw_Bytes (W.File, Buf.all, Used);
+      Free_Bytes (Buf);
+      W.Data_Bytes := W.Data_Bytes + U32 (Used);
+      Status       := Ok;
+   exception
+      when others =>
+         Free_Bytes (Buf);
+         Status := IO_Error;
+   end Write_WAV_Samples_24;
+
+   procedure Set_WAV_Loop
+     (W          : in out WAV_Writer;
+      Loop_Start : U32;
+      Loop_End   : U32)
+   is
+   begin
+      if Loop_End >= Loop_Start then
+         W.Has_Loop   := True;
+         W.Loop_Start := Loop_Start;
+         W.Loop_End   := Loop_End;
+      end if;
+   end Set_WAV_Loop;
+
+   procedure Set_WAV_Metadata
+     (W         : in out WAV_Writer;
+      Title     : String;
+      Product   : String;
+      Track_Str : String := "")
+   is
+   begin
+      W.Meta_Title   := Ada.Strings.Unbounded.To_Unbounded_String (Title);
+      W.Meta_Product := Ada.Strings.Unbounded.To_Unbounded_String (Product);
+      W.Meta_Track   := Ada.Strings.Unbounded.To_Unbounded_String (Track_Str);
+      W.Has_Meta     := (Title'Length > 0 or else Product'Length > 0 or else Track_Str'Length > 0);
+   end Set_WAV_Metadata;
+
    procedure Close_WAV (W : in out WAV_Writer; Status : out Status_Code) is
-      Hdr : Byte_Array (0 .. PSX.Output.WAV.WAV_Header_Size - 1);
-      St  : Status_Code;
+      Hdr         : Byte_Array (0 .. PSX.Output.WAV.WAV_Header_Size - 1);
+      Pad         : constant Byte_Array (0 .. 0) := (0 => 0);
+      Smpl_Buf    : Byte_Array (0 .. PSX.Output.WAV.SMPL_Chunk_Size - 1);
+      Smpl_Used   : Natural := 0;
+      Info_Buf    : Byte_Array (0 .. PSX.Output.WAV.Max_LIST_Info_Size - 1);
+      Info_Used   : Natural := 0;
+      Extra_Bytes : U32 := 0;
+      St          : Status_Code;
    begin
       if not W.Opened then
          Status := Ok;
          return;
       end if;
-      PSX.Output.WAV.Write_Header (W.Sample_Rate, W.Channels, W.Data_Bytes, Hdr, St);
+
+      --  RIFF requires word-alignment before trailing chunks if data size is odd (e.g. mono 24-bit)
+      if (W.Has_Loop or else W.Has_Meta) and then (W.Data_Bytes mod 2) = 1 then
+         Write_Raw_Bytes (W.File, Pad, 1);
+         Extra_Bytes := Extra_Bytes + 1;
+      end if;
+
+      if W.Has_Loop and then W.Loop_End >= W.Loop_Start then
+         PSX.Output.WAV.Format_SMPL_Chunk
+           (W.Sample_Rate, W.Loop_Start, W.Loop_End, Smpl_Buf, Smpl_Used);
+         Write_Raw_Bytes (W.File, Smpl_Buf, Smpl_Used);
+         Extra_Bytes := Extra_Bytes + U32 (Smpl_Used);
+      end if;
+
+      if W.Has_Meta then
+         PSX.Output.WAV.Format_LIST_INFO_Chunk
+           (Ada.Strings.Unbounded.To_String (W.Meta_Title),
+            Ada.Strings.Unbounded.To_String (W.Meta_Product),
+            Ada.Strings.Unbounded.To_String (W.Meta_Track),
+            Info_Buf, Info_Used);
+         if Info_Used > 0 then
+            Write_Raw_Bytes (W.File, Info_Buf, Info_Used);
+            Extra_Bytes := Extra_Bytes + U32 (Info_Used);
+         end if;
+      end if;
+
+      PSX.Output.WAV.Write_Header
+        (W.Sample_Rate, W.Channels, W.Data_Bytes, Hdr, St,
+         Bits_Per_Sample   => W.Bits_Per_Sample,
+         Extra_Chunk_Bytes => Extra_Bytes);
       if St /= Ok then
          SIO.Close (W.File);
          W.Opened := False;
@@ -971,5 +1084,101 @@ package body PSX.IO.Files is
          Reset_AVI_State (W);
          Status := IO_Error;
    end Close_AVI;
+
+   procedure Open_Y4M
+     (W          : in out Y4M_Writer;
+      Path       : String;
+      Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
+      FPS_Num    : PSX.Output.Y4M.Y4M_FPS_Dim;
+      FPS_Den    : PSX.Output.Y4M.Y4M_FPS_Dim;
+      Status     : out Status_Code;
+      Aspect_Num : PSX.Output.Y4M.Y4M_SAR_Dim := 1;
+      Aspect_Den : PSX.Output.Y4M.Y4M_SAR_Dim := 1)
+   is
+      Hdr  : Byte_Array (0 .. PSX.Output.Y4M.Max_Header_Size - 1);
+      Used : Natural := 0;
+      St   : Status_Code := Ok;
+   begin
+      if W.Opened then
+         Close_Y4M (W, St);
+      end if;
+
+      SIO.Create (W.File, SIO.Out_File, Path, Form => "shared=no");
+      PSX.Output.Y4M.Format_Stream_Header
+        (Width      => Width,
+         Height     => Height,
+         FPS_Num    => FPS_Num,
+         FPS_Den    => FPS_Den,
+         Aspect_Num => Aspect_Num,
+         Aspect_Den => Aspect_Den,
+         Out_Buf    => Hdr,
+         Bytes_Used => Used);
+      Write_Raw_Bytes (W.File, Hdr, Used);
+
+      Free_Bytes (W.YUV_Buf);
+      W.YUV_Buf := new Byte_Array (0 .. PSX.Output.Y4M.Frame_Payload_Bytes (Width, Height) - 1);
+      W.Width   := Width;
+      W.Height  := Height;
+      W.Opened  := True;
+      Status    := Ok;
+   exception
+      when others =>
+         Free_Bytes (W.YUV_Buf);
+         if SIO.Is_Open (W.File) then
+            SIO.Close (W.File);
+         end if;
+         W.Opened := False;
+         Status   := IO_Error;
+   end Open_Y4M;
+
+   procedure Write_Y4M_Frame_RGB24
+     (W      : in out Y4M_Writer;
+      RGB    : Byte_Array;
+      Status : out Status_Code)
+   is
+      Need : constant Positive := PSX.Output.Y4M.Frame_Payload_Bytes (W.Width, W.Height);
+      FHdr : Byte_Array (0 .. PSX.Output.Y4M.Frame_Header_Size - 1);
+   begin
+      if not W.Opened or else W.YUV_Buf = null then
+         Status := IO_Error;
+         return;
+      end if;
+      if RGB'First /= 0 or else RGB'Length < Need or else W.YUV_Buf'Length < Need then
+         Status := Buffer_Too_Small;
+         return;
+      end if;
+
+      PSX.Output.Y4M.Format_Frame_Header (FHdr);
+      Write_Raw_Bytes (W.File, FHdr, PSX.Output.Y4M.Frame_Header_Size);
+      PSX.Output.Y4M.Convert_RGB24_To_YCbCr444 (W.Width, W.Height, RGB, W.YUV_Buf.all);
+      Write_Raw_Bytes (W.File, W.YUV_Buf.all, Need);
+      Status := Ok;
+   exception
+      when others =>
+         Status := IO_Error;
+   end Write_Y4M_Frame_RGB24;
+
+   procedure Close_Y4M (W : in out Y4M_Writer; Status : out Status_Code) is
+   begin
+      Free_Bytes (W.YUV_Buf);
+      if not W.Opened then
+         Status := Ok;
+         return;
+      end if;
+      if SIO.Is_Open (W.File) then
+         SIO.Close (W.File);
+      end if;
+      W.Opened := False;
+      Status   := Ok;
+   exception
+      when others =>
+         Free_Bytes (W.YUV_Buf);
+         if SIO.Is_Open (W.File) then
+            SIO.Close (W.File);
+         end if;
+         W.Opened := False;
+         Status   := IO_Error;
+   end Close_Y4M;
 
 end PSX.IO.Files;

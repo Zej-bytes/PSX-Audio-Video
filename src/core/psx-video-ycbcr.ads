@@ -34,4 +34,33 @@ is
                      and then MB_Col < Max_MB_Cols
                      and then MB_Row < Max_MB_Rows;
 
+   --  Stage a decoded 16x16 macroblock's unsigned-biased (Y+128, Cb+128, Cr+128)
+   --  samples into Frame_Buf for full-frame cross-macroblock bilinear chroma upsampling.
+   procedure Stage_Macroblock_YCbCr420
+     (MB           : Macroblock_Blocks;
+      MB_Col       : Natural;
+      MB_Row       : Natural;
+      Frame_Width  : Video_Width;
+      Frame_Height : Video_Height;
+      Frame_Buf    : in out Byte_Array)
+     with Global  => null,
+          Depends => (Frame_Buf =>+ (MB, MB_Col, MB_Row, Frame_Width, Frame_Height)),
+          Pre     => Frame_Buf'First = 0
+                     and then Frame_Buf'Length >= Frame_Width * Frame_Height * 3
+                     and then MB_Col < Max_MB_Cols
+                     and then MB_Row < Max_MB_Rows;
+
+   --  Convert a staged full-frame YCbCr buffer in-place to RGB24 using true
+   --  cross-macroblock centered 4:2:0 bilinear chroma upsampling via a 2-row
+   --  sliding chroma cache (eliminating 16x16 macroblock chroma seams with
+   --  only 2.5 KB of stack and zero extra heap allocation).
+   procedure Convert_Staged_YCbCr_Bilinear_RGB24
+     (Frame_Width  : Video_Width;
+      Frame_Height : Video_Height;
+      Frame_Buf    : in out Byte_Array)
+     with Global  => null,
+          Depends => (Frame_Buf =>+ (Frame_Width, Frame_Height)),
+          Pre     => Frame_Buf'First = 0
+                     and then Frame_Buf'Length >= Frame_Width * Frame_Height * 3;
+
 end PSX.Video.YCbCr;

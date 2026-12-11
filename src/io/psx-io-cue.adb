@@ -188,11 +188,23 @@ package body PSX.IO.CUE is
                   end if;
                   Sheet.Track_Count := Sheet.Track_Count + 1;
                   Sheet.Tracks (Sheet.Track_Count) :=
-                    (Number    => Num,
-                     Kind      => Kind,
-                     Data_File => Current_File,
-                     Start_MSF => (0, 0, 0),
-                     Start_LBA => 0);
+                    (Number           => Num,
+                     Kind             => Kind,
+                     Data_File        => Current_File,
+                     Start_MSF        => (0, 0, 0),
+                     Start_LBA        => 0,
+                     Has_Pre_Emphasis => False);
+               end;
+            elsif Upper'Length >= 6
+              and then Upper (Upper'First .. Upper'First + 5) = "FLAGS "
+              and then Sheet.Track_Count > 0
+            then
+               declare
+                  Padded : constant String := " " & Upper (Upper'First + 6 .. Upper'Last) & " ";
+               begin
+                  if SF.Index (Padded, " PRE ") > 0 then
+                     Sheet.Tracks (Sheet.Track_Count).Has_Pre_Emphasis := True;
+                  end if;
                end;
             elsif Upper'Length >= 6
               and then Upper (Upper'First .. Upper'First + 5) = "INDEX "

@@ -2,7 +2,10 @@ with Ada.Streams.Stream_IO;
 with Ada.Strings.Unbounded;
 with Ada.Containers.Vectors;
 with PSX.Audio;
+with PSX.Image;
 with PSX.Output.AVI;
+with PSX.Output.WAV;
+with PSX.Output.Y4M;
 
 package PSX.IO.Files is
 
@@ -21,21 +24,40 @@ package PSX.IO.Files is
       Data   : Byte_Array;
       Status : out Status_Code);
 
-   --  Streaming 16-bit PCM WAV file writer (backpatches header on Close).
+   --  Streaming 16-bit / 24-bit PCM WAV file writer with optional RIFF smpl loop
+   --  and LIST INFO metadata chunks (backpatches header on Close).
    type WAV_Writer is limited private;
 
    procedure Open_WAV
-     (W           : in out WAV_Writer;
-      Path        : String;
-      Sample_Rate : PSX.Audio.Sample_Rate_Hz;
-      Channels    : PSX.Audio.Channel_Count;
-      Status      : out Status_Code);
+     (W               : in out WAV_Writer;
+      Path            : String;
+      Sample_Rate     : PSX.Audio.Sample_Rate_Hz;
+      Channels        : PSX.Audio.Channel_Count;
+      Status          : out Status_Code;
+      Bits_Per_Sample : PSX.Output.WAV.WAV_Bit_Depth := 16);
 
    procedure Write_WAV_Samples
      (W       : in out WAV_Writer;
       Samples : I16_Array;
       Count   : Natural;
       Status  : out Status_Code);
+
+   procedure Write_WAV_Samples_24
+     (W       : in out WAV_Writer;
+      Samples : I32_Array;
+      Count   : Natural;
+      Status  : out Status_Code);
+
+   procedure Set_WAV_Loop
+     (W          : in out WAV_Writer;
+      Loop_Start : U32;
+      Loop_End   : U32);
+
+   procedure Set_WAV_Metadata
+     (W         : in out WAV_Writer;
+      Title     : String;
+      Product   : String;
+      Track_Str : String := "");
 
    procedure Close_WAV (W : in out WAV_Writer; Status : out Status_Code);
 
@@ -72,13 +94,45 @@ package PSX.IO.Files is
 
    procedure Close_AVI (W : in out AVI_Writer; Status : out Status_Code);
 
+   --  Streaming uncompressed YUV4MPEG2 (.y4m) planar 4:4:4 archival video writer.
+   type Y4M_Writer is limited private;
+
+   procedure Open_Y4M
+     (W          : in out Y4M_Writer;
+      Path       : String;
+      Width      : PSX.Image.Image_Dim;
+      Height     : PSX.Image.Image_Dim;
+      FPS_Num    : PSX.Output.Y4M.Y4M_FPS_Dim;
+      FPS_Den    : PSX.Output.Y4M.Y4M_FPS_Dim;
+      Status     : out Status_Code;
+      Aspect_Num : PSX.Output.Y4M.Y4M_SAR_Dim := 1;
+      Aspect_Den : PSX.Output.Y4M.Y4M_SAR_Dim := 1);
+
+   procedure Write_Y4M_Frame_RGB24
+     (W      : in out Y4M_Writer;
+      RGB    : Byte_Array;
+      Status : out Status_Code);
+
+   procedure Close_Y4M (W : in out Y4M_Writer; Status : out Status_Code);
+
 private
    type WAV_Writer is limited record
-      File        : Ada.Streams.Stream_IO.File_Type;
-      Opened      : Boolean := False;
-      Sample_Rate : PSX.Audio.Sample_Rate_Hz := 37800;
-      Channels    : PSX.Audio.Channel_Count := 2;
-      Data_Bytes  : U32 := 0;
+      File            : Ada.Streams.Stream_IO.File_Type;
+      Opened          : Boolean := False;
+      Sample_Rate     : PSX.Audio.Sample_Rate_Hz := 37800;
+      Channels        : PSX.Audio.Channel_Count := 2;
+      Bits_Per_Sample : PSX.Output.WAV.WAV_Bit_Depth := 16;
+      Data_Bytes      : U32 := 0;
+      Has_Loop        : Boolean := False;
+      Loop_Start      : U32 := 0;
+      Loop_End        : U32 := 0;
+      Has_Meta        : Boolean := False;
+      Meta_Title      : Ada.Strings.Unbounded.Unbounded_String :=
+        Ada.Strings.Unbounded.Null_Unbounded_String;
+      Meta_Product    : Ada.Strings.Unbounded.Unbounded_String :=
+        Ada.Strings.Unbounded.Null_Unbounded_String;
+      Meta_Track      : Ada.Strings.Unbounded.Unbounded_String :=
+        Ada.Strings.Unbounded.Null_Unbounded_String;
    end record;
 
    type Idx1_Rec is record
@@ -128,6 +182,14 @@ private
       Audio_Super          : PSX.Output.AVI.Super_Index_Array
         (0 .. PSX.Output.AVI.Max_Super_Index_Entries - 1);
       Audio_Super_Cnt      : PSX.Output.AVI.Super_Index_Count := 0;
+   end record;
+
+   type Y4M_Writer is limited record
+      File    : Ada.Streams.Stream_IO.File_Type;
+      Opened  : Boolean := False;
+      Width   : PSX.Image.Image_Dim := 320;
+      Height  : PSX.Image.Image_Dim := 240;
+      YUV_Buf : Byte_Array_Access := null;
    end record;
 
 end PSX.IO.Files;
