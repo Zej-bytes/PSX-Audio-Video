@@ -13,7 +13,11 @@ is
      with Global  => null,
           Depends => (R => (Y_Val, Cr_Val),
                       G => (Y_Val, Cb_Val, Cr_Val),
-                      B => (Y_Val, Cb_Val));
+                      B => (Y_Val, Cb_Val)),
+          Post    => (if Cb_Val = 0 and then Cr_Val = 0 then
+                        R = U8 (I32 (Y_Val) + 128)
+                        and then G = U8 (I32 (Y_Val) + 128)
+                        and then B = U8 (I32 (Y_Val) + 128));
 
    --  Write a decoded 16x16 macroblock (Cr, Cb, Y0, Y1, Y2, Y3) at macroblock
    --  coordinates (MB_Col, MB_Row) into a tightly packed RGB24 frame buffer

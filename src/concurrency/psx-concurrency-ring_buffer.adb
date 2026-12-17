@@ -21,6 +21,7 @@ package body PSX.Concurrency.Ring_Buffer is
       is
       begin
          if Aborted or else Len = 0 then
+            Item     := Null_Element;
             Got_Item := False;
             return;
          end if;
@@ -44,6 +45,7 @@ package body PSX.Concurrency.Ring_Buffer is
       procedure Drain_Unconsumed (Item : out Element_Type; Got_Item : out Boolean) is
       begin
          if Len = 0 then
+            Item     := Null_Element;
             Got_Item := False;
             return;
          end if;

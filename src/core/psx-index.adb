@@ -1,3 +1,4 @@
+with PSX.Audio.SPU;
 with PSX.Audio.XA;
 with PSX.Endian;
 
@@ -30,6 +31,9 @@ is
      with Global => null,
           Pre    => Catalog'First = 0 and then Catalog_Count <= Catalog'Length,
           Post   => Catalog_Count <= Catalog'Length
+                    and then Catalog_Count >= Catalog_Count'Old
+                    and then P.Video = P.Video'Old
+                    and then P.XA_Streams = P.XA_Streams'Old
    is
       Entry_Item : Disc_Item := Item;
    begin
@@ -40,6 +44,8 @@ is
          end if;
          Catalog (Catalog_Count) := Entry_Item;
          Catalog_Count           := Catalog_Count + 1;
+      elsif P.Truncated_Count < Natural'Last then
+         P.Truncated_Count := P.Truncated_Count + 1;
       end if;
    end Append_Item;
 
@@ -50,6 +56,8 @@ is
      with Global => null,
           Pre    => Catalog'First = 0 and then Catalog_Count <= Catalog'Length,
           Post   => Catalog_Count <= Catalog'Length
+                    and then Catalog_Count >= Catalog_Count'Old
+                    and then not P.Video.Active
    is
       Item    : Disc_Item := (others => <>);
       Est_FPS : Positive := 15;
@@ -103,6 +111,9 @@ is
                     and then Catalog'First = 0
                     and then Catalog_Count <= Catalog'Length,
           Post   => Catalog_Count <= Catalog'Length
+                    and then Catalog_Count >= Catalog_Count'Old
+                    and then not P.XA_Streams (Slot).Active
+                    and then P.Video.Active = P.Video.Active'Old
    is
       Tr   : Active_XA_Tracker renames P.XA_Streams (Slot);
       Item : Disc_Item := (others => <>);
@@ -130,9 +141,10 @@ is
 
    procedure Init_Pipeline (P : out Claim_Pipeline) is
    begin
-      P := (XA_Streams => (others => (others => <>)),
-            Video      => (others => <>),
-            Next_ID    => 1);
+      P := (XA_Streams      => (others => (others => <>)),
+            Video           => (others => <>),
+            Next_ID         => 1,
+            Truncated_Count => 0);
    end Init_Pipeline;
 
    procedure Feed_Sector
@@ -150,6 +162,7 @@ is
       --  Expire stale XA streams
       for S in 0 .. Max_Active_XA - 1 loop
          pragma Loop_Invariant (Catalog_Count <= Catalog'Length);
+         pragma Loop_Invariant (Catalog_Count >= Catalog_Count'Loop_Entry);
          if P.XA_Streams (S).Active
            and then Sector_Num > P.XA_Streams (S).Last_Sector
            and then Sector_Num - P.XA_Streams (S).Last_Sector > Max_Stream_Gap
@@ -262,7 +275,7 @@ is
             return;
          end if;
 
-         --  3. Scan Form 1 / Mode 1 sectors for embedded TIM images (including multi-sector TIMs!)
+         --  3. Scan Form 1 / Mode 1 sectors for embedded TIM images and SPU VAGp sounds
          if Parsed.Mode in PSX.CD.Mode_1 | PSX.CD.Mode_2_Form_1
            and then Data_Len >= 20
          then
@@ -270,14 +283,22 @@ is
                Off      : Natural := 0;
                TIM_Info : PSX.Image.TIM.TIM_Info;
                TIM_St   : Status_Code;
+               VAG_Inf  : PSX.Audio.SPU.VAG_Info;
+               VAG_St   : Status_Code;
                Item     : Disc_Item;
                Span_Sec : Natural;
+               Word_LE  : U32;
+               Word_BE  : U32;
             begin
                while Off <= Data_Len - 20 loop
                   pragma Loop_Invariant (Catalog_Count <= Catalog'Length);
+         pragma Loop_Invariant (Catalog_Count >= Catalog_Count'Loop_Entry);
                   pragma Loop_Invariant (Off <= Data_Len - 20);
                   pragma Loop_Variant (Increases => Off);
-                  if PSX.Endian.Read_U32_LE (User_Buf, Off) = PSX.Image.TIM.TIM_Magic then
+                  Word_LE := PSX.Endian.Read_U32_LE (User_Buf, Off);
+                  Word_BE := PSX.Endian.Read_U32_BE (User_Buf, Off);
+
+                  if Word_LE = PSX.Image.TIM.TIM_Magic then
                      PSX.Image.TIM.Parse_Header_Prefix (User_Buf, Off, TIM_Info, TIM_St);
                      if TIM_St = Ok and then TIM_Info.Total_Size >= 24 then
                         Span_Sec :=
@@ -311,6 +332,58 @@ is
                      else
                         Off := Off + 4;
                      end if;
+                  elsif Word_BE = PSX.Audio.SPU.VAG_Magic_BE
+                    and then Data_Len - Off >= PSX.Audio.SPU.VAG_Header_Bytes
+                  then
+                     PSX.Audio.SPU.Parse_VAG_Header_At (User_Buf, Off, VAG_Inf, VAG_St);
+                     if VAG_St = Ok then
+                        declare
+                           Total_VAG : constant U64 :=
+                             U64 (PSX.Audio.SPU.VAG_Header_Bytes) + U64 (VAG_Inf.Data_Size);
+                           Name_End  : Natural range 0 .. 16 := 0;
+                        begin
+                           Span_Sec := Natural ((U64 (Off) + Total_VAG + 2047) / 2048);
+                           Item := (others => <>);
+                           Item.Kind            := Kind_Audio_SPU;
+                           Item.Start_Sector    := Sector_Num;
+                           Item.End_Sector      :=
+                             (if Span_Sec > 1 and then Sector_Num <= Sector_Index'Last - (Span_Sec - 1)
+                              then Sector_Num + (Span_Sec - 1)
+                              else Sector_Num);
+                           Item.Byte_Size       := Total_VAG;
+                           Item.Sample_Rate     := VAG_Inf.Sample_Rate;
+                           Item.Channels        := VAG_Inf.Channels;
+                           Item.Bits_Per_Sample := 4;
+                           Item.TIM_Offset      := Off;
+                           for K in VAG_Inf.Name'Range loop
+                              if VAG_Inf.Name (K) /= ' ' then
+                                 Name_End := K;
+                              end if;
+                           end loop;
+                           if Name_End > 0 then
+                              Set_Item_Name (Item, VAG_Inf.Name (1 .. Name_End));
+                           else
+                              Set_Item_Name (Item, "SPU_VAG");
+                           end if;
+                           Append_Item (P, Item, Catalog, Catalog_Count);
+                           if Total_VAG <= U64 (Data_Len - Off) then
+                              declare
+                                 Step : constant Positive :=
+                                   Positive (((Total_VAG + 3) / 4) * 4);
+                              begin
+                                 if Step <= Data_Len - Off then
+                                    Off := Off + Step;
+                                 else
+                                    exit;
+                                 end if;
+                              end;
+                           else
+                              exit;
+                           end if;
+                        end;
+                     else
+                        Off := Off + 4;
+                     end if;
                   else
                      Off := Off + 4;
                   end if;
@@ -329,6 +402,8 @@ is
       Flush_Video (P, Catalog, Catalog_Count);
       for S in 0 .. Max_Active_XA - 1 loop
          pragma Loop_Invariant (Catalog_Count <= Catalog'Length);
+         pragma Loop_Invariant (Catalog_Count >= Catalog_Count'Loop_Entry);
+         pragma Loop_Invariant (not P.Video.Active);
          Flush_XA_Slot (P, S, Catalog, Catalog_Count);
       end loop;
    end Flush_Pipeline;

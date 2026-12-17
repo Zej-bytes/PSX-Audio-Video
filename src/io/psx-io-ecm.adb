@@ -1,6 +1,7 @@
 with Ada.Directories;
 with Ada.Streams;
 with Ada.Unchecked_Deallocation;
+with PSX.IO.Diag;
 
 package body PSX.IO.ECM is
 
@@ -231,10 +232,10 @@ package body PSX.IO.ECM is
 
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Buf (Buf);
          Close (R);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "ECM.Open");
    end Open;
 
    procedure Close (R : in out ECM_Reader) is
@@ -427,8 +428,8 @@ package body PSX.IO.ECM is
       Bytes_Got := Pos;
       Status    := Ok;
    exception
-      when others =>
-         Status := IO_Error;
+      when E : others =>
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "ECM.Read_At");
    end Read_At;
 
 end PSX.IO.ECM;

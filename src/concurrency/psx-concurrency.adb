@@ -1,6 +1,8 @@
 with System.Multiprocessors;
 
-package body PSX.Concurrency is
+package body PSX.Concurrency
+  with SPARK_Mode => Off
+is
 
    function Default_Worker_Count (Requested : Natural := 0) return Positive is
       CPUs      : constant Natural := Natural (System.Multiprocessors.Number_Of_CPUs);

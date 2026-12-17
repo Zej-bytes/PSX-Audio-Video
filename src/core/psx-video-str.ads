@@ -52,7 +52,10 @@ is
 
    procedure Reset_Assembler (A : out Frame_Assembler)
      with Global  => null,
-          Depends => (A => null);
+          Depends => (A => null),
+          Post    => not A.Active
+                     and then A.Next_Chunk = 0
+                     and then A.Bytes_Filled = 0;
 
    --  Feed one standard STR sector payload (2048 bytes) into the assembler.
    --  When the final chunk arrives, Frame_Complete := True and Frame_Buf (0 .. Frame_Len - 1)
@@ -73,6 +76,13 @@ is
                       Status         => (A, Sector_Data, Frame_Buf)),
           Pre     => Sector_Data'First = 0
                      and then Frame_Buf'First = 0,
-          Post    => Frame_Len <= Frame_Buf'Length;
+          Post    => Frame_Len <= Frame_Buf'Length
+                     and then (if Frame_Complete then
+                                 Status = Ok
+                                 and then not A.Active
+                                 and then A.Next_Chunk = A.Expected_Chunks
+                                 and then Frame_Len = A.Bytes_Filled)
+                     and then (if Status /= Ok then
+                                 not Frame_Complete and then Frame_Len = 0);
 
 end PSX.Video.STR;

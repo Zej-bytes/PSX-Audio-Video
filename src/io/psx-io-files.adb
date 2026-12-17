@@ -1,6 +1,9 @@
 with Ada.Directories;
+with PSX.IO.Diag;
 with Ada.Streams;
 with Ada.Unchecked_Deallocation;
+with Interfaces.C;
+with System;
 with PSX.Endian;
 
 package body PSX.IO.Files is
@@ -98,12 +101,12 @@ package body PSX.IO.Files is
       end if;
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          if SIO.Is_Open (F) then
             SIO.Close (F);
          end if;
          Free_Bytes (Data);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Read_Entire_File;
 
    procedure Write_Entire_File
@@ -118,11 +121,11 @@ package body PSX.IO.Files is
       SIO.Close (F);
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          if SIO.Is_Open (F) then
             SIO.Close (F);
          end if;
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_Entire_File;
 
    procedure Open_WAV
@@ -164,12 +167,12 @@ package body PSX.IO.Files is
       Write_Raw_Bytes (W.File, Hdr, Hdr'Length);
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          if SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
          W.Opened := False;
-         Status   := IO_Error;
+         Status   := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Open_WAV;
 
    procedure Write_WAV_Samples
@@ -210,9 +213,9 @@ package body PSX.IO.Files is
       W.Data_Bytes := W.Data_Bytes + U32 (Used);
       Status       := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (Buf);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_WAV_Samples;
 
    procedure Write_WAV_Samples_24
@@ -253,9 +256,9 @@ package body PSX.IO.Files is
       W.Data_Bytes := W.Data_Bytes + U32 (Used);
       Status       := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (Buf);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_WAV_Samples_24;
 
    procedure Set_WAV_Loop
@@ -340,12 +343,12 @@ package body PSX.IO.Files is
       W.Opened := False;
       Status   := Ok;
    exception
-      when others =>
+      when E : others =>
          if SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
          W.Opened := False;
-         Status   := IO_Error;
+         Status   := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Close_WAV;
 
    procedure Seek_Abs (F : in out SIO.File_Type; Abs_Offset : U64) is
@@ -602,7 +605,7 @@ package body PSX.IO.Files is
       W.File_Pos             := Old_End + Delta_B;
       Status                 := Ok;
    exception
-      when others =>
+      when E : others =>
          Dealloc_SEA (SEA);
          Dealloc_SEA (Hdr_SEA);
          Free_Bytes (Hdr);
@@ -613,7 +616,7 @@ package body PSX.IO.Files is
             SIO.Close (W_File);
          end if;
          W.Opened := False;
-         Status   := IO_Error;
+         Status   := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Upgrade_To_OpenDML;
 
    procedure Finalize_OpenDML_Section (W : in out AVI_Writer; Status : out Status_Code) is
@@ -764,13 +767,13 @@ package body PSX.IO.Files is
       Free_Bytes (Hdr);
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (Hdr);
          if SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
          W.Opened := False;
-         Status   := IO_Error;
+         Status   := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Open_AVI;
 
    procedure Write_Chunk
@@ -927,9 +930,9 @@ package body PSX.IO.Files is
       end if;
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (BGR);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_AVI_Video_RGB24;
 
    procedure Write_AVI_Video_Encoded
@@ -954,8 +957,8 @@ package body PSX.IO.Files is
       end if;
       Status := Ok;
    exception
-      when others =>
-         Status := IO_Error;
+      when E : others =>
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_AVI_Video_Encoded;
 
    procedure Write_AVI_Audio_PCM16
@@ -997,9 +1000,9 @@ package body PSX.IO.Files is
       W.Audio_Bytes := W.Audio_Bytes + U64 (Used);
       Status        := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (Buf);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_AVI_Audio_PCM16;
 
    procedure Close_AVI (W : in out AVI_Writer; Status : out Status_Code) is
@@ -1075,15 +1078,50 @@ package body PSX.IO.Files is
       Reset_AVI_State (W);
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (Hdr);
          if SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
          W.Opened := False;
          Reset_AVI_State (W);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Close_AVI;
+
+   function C_Setmode (FD : Interfaces.C.int; Mode : Interfaces.C.int) return Interfaces.C.int
+     with Import, Convention => C, External_Name => "_setmode";
+
+   function C_Write
+     (FD    : Interfaces.C.int;
+      Buf   : System.Address;
+      Count : Interfaces.C.unsigned) return Interfaces.C.int
+     with Import, Convention => C, External_Name => "_write";
+
+   O_BINARY : constant Interfaces.C.int := 16#8000#;
+
+   procedure Write_Stdout_Bytes
+     (Data   : Byte_Array;
+      Len    : Natural;
+      Status : out Status_Code)
+   is
+      use type Interfaces.C.int;
+      Offset : Natural := 0;
+   begin
+      Status := Ok;
+      while Offset < Len loop
+         declare
+            Chunk : constant Natural := Natural'Min (65536, Len - Offset);
+            Wrote : constant Interfaces.C.int :=
+              C_Write (1, Data (Data'First + Offset)'Address, Interfaces.C.unsigned (Chunk));
+         begin
+            if Wrote <= 0 then
+               Status := IO_Error;
+               return;
+            end if;
+            Offset := Offset + Natural (Wrote);
+         end;
+      end loop;
+   end Write_Stdout_Bytes;
 
    procedure Open_Y4M
      (W          : in out Y4M_Writer;
@@ -1096,15 +1134,15 @@ package body PSX.IO.Files is
       Aspect_Num : PSX.Output.Y4M.Y4M_SAR_Dim := 1;
       Aspect_Den : PSX.Output.Y4M.Y4M_SAR_Dim := 1)
    is
-      Hdr  : Byte_Array (0 .. PSX.Output.Y4M.Max_Header_Size - 1);
-      Used : Natural := 0;
-      St   : Status_Code := Ok;
+      Hdr     : Byte_Array (0 .. PSX.Output.Y4M.Max_Header_Size - 1);
+      Used    : Natural := 0;
+      St      : Status_Code := Ok;
+      Use_Out : constant Boolean := (Path = "-");
    begin
       if W.Opened then
          Close_Y4M (W, St);
       end if;
 
-      SIO.Create (W.File, SIO.Out_File, Path, Form => "shared=no");
       PSX.Output.Y4M.Format_Stream_Header
         (Width      => Width,
          Height     => Height,
@@ -1114,22 +1152,39 @@ package body PSX.IO.Files is
          Aspect_Den => Aspect_Den,
          Out_Buf    => Hdr,
          Bytes_Used => Used);
-      Write_Raw_Bytes (W.File, Hdr, Used);
+
+      if Use_Out then
+         declare
+            Prev_Mode : constant Interfaces.C.int := C_Setmode (1, O_BINARY);
+            pragma Unreferenced (Prev_Mode);
+         begin
+            Write_Stdout_Bytes (Hdr, Used, St);
+            if St /= Ok then
+               Status := St;
+               return;
+            end if;
+         end;
+      else
+         SIO.Create (W.File, SIO.Out_File, Path, Form => "shared=no");
+         Write_Raw_Bytes (W.File, Hdr, Used);
+      end if;
 
       Free_Bytes (W.YUV_Buf);
-      W.YUV_Buf := new Byte_Array (0 .. PSX.Output.Y4M.Frame_Payload_Bytes (Width, Height) - 1);
-      W.Width   := Width;
-      W.Height  := Height;
-      W.Opened  := True;
-      Status    := Ok;
+      W.YUV_Buf   := new Byte_Array (0 .. PSX.Output.Y4M.Frame_Payload_Bytes (Width, Height) - 1);
+      W.Width     := Width;
+      W.Height    := Height;
+      W.To_Stdout := Use_Out;
+      W.Opened    := True;
+      Status      := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (W.YUV_Buf);
-         if SIO.Is_Open (W.File) then
+         if not Use_Out and then SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
-         W.Opened := False;
-         Status   := IO_Error;
+         W.To_Stdout := False;
+         W.Opened    := False;
+         Status      := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Open_Y4M;
 
    procedure Write_Y4M_Frame_RGB24
@@ -1139,6 +1194,7 @@ package body PSX.IO.Files is
    is
       Need : constant Positive := PSX.Output.Y4M.Frame_Payload_Bytes (W.Width, W.Height);
       FHdr : Byte_Array (0 .. PSX.Output.Y4M.Frame_Header_Size - 1);
+      St   : Status_Code := Ok;
    begin
       if not W.Opened or else W.YUV_Buf = null then
          Status := IO_Error;
@@ -1150,13 +1206,22 @@ package body PSX.IO.Files is
       end if;
 
       PSX.Output.Y4M.Format_Frame_Header (FHdr);
-      Write_Raw_Bytes (W.File, FHdr, PSX.Output.Y4M.Frame_Header_Size);
       PSX.Output.Y4M.Convert_RGB24_To_YCbCr444 (W.Width, W.Height, RGB, W.YUV_Buf.all);
-      Write_Raw_Bytes (W.File, W.YUV_Buf.all, Need);
-      Status := Ok;
+      if W.To_Stdout then
+         Write_Stdout_Bytes (FHdr, PSX.Output.Y4M.Frame_Header_Size, St);
+         if St /= Ok then
+            Status := St;
+            return;
+         end if;
+         Write_Stdout_Bytes (W.YUV_Buf.all, Need, Status);
+      else
+         Write_Raw_Bytes (W.File, FHdr, PSX.Output.Y4M.Frame_Header_Size);
+         Write_Raw_Bytes (W.File, W.YUV_Buf.all, Need);
+         Status := Ok;
+      end if;
    exception
-      when others =>
-         Status := IO_Error;
+      when E : others =>
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Write_Y4M_Frame_RGB24;
 
    procedure Close_Y4M (W : in out Y4M_Writer; Status : out Status_Code) is
@@ -1166,19 +1231,21 @@ package body PSX.IO.Files is
          Status := Ok;
          return;
       end if;
-      if SIO.Is_Open (W.File) then
+      if not W.To_Stdout and then SIO.Is_Open (W.File) then
          SIO.Close (W.File);
       end if;
-      W.Opened := False;
-      Status   := Ok;
+      W.To_Stdout := False;
+      W.Opened    := False;
+      Status      := Ok;
    exception
-      when others =>
+      when E : others =>
          Free_Bytes (W.YUV_Buf);
-         if SIO.Is_Open (W.File) then
+         if not W.To_Stdout and then SIO.Is_Open (W.File) then
             SIO.Close (W.File);
          end if;
-         W.Opened := False;
-         Status   := IO_Error;
+         W.To_Stdout := False;
+         W.Opened    := False;
+         Status      := PSX.IO.Diag.Classify_Boundary_Exception (E, "PSX.IO.Files");
    end Close_Y4M;
 
 end PSX.IO.Files;

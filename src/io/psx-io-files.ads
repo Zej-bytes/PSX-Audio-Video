@@ -185,11 +185,12 @@ private
    end record;
 
    type Y4M_Writer is limited record
-      File    : Ada.Streams.Stream_IO.File_Type;
-      Opened  : Boolean := False;
-      Width   : PSX.Image.Image_Dim := 320;
-      Height  : PSX.Image.Image_Dim := 240;
-      YUV_Buf : Byte_Array_Access := null;
+      File      : Ada.Streams.Stream_IO.File_Type;
+      Opened    : Boolean := False;
+      To_Stdout : Boolean := False;
+      Width     : PSX.Image.Image_Dim := 320;
+      Height    : PSX.Image.Image_Dim := 240;
+      YUV_Buf   : Byte_Array_Access := null;
    end record;
 
 end PSX.IO.Files;

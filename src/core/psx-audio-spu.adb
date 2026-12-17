@@ -74,6 +74,70 @@ is
       Status           := Ok;
    end Parse_VAG_Header;
 
+   procedure Parse_VAG_Header_At
+     (Data   : Byte_Array;
+      Offset : Natural;
+      Info   : out VAG_Info;
+      Status : out Status_Code)
+   is
+      Magic    : U32;
+      Ver      : U32;
+      Size_Val : U32;
+      Rate     : U32;
+      Ch       : U8;
+      Max_VAG  : constant U32 := 16 * 1024 * 1024;
+   begin
+      Info := (others => <>);
+      if Data'Length - Offset < VAG_Header_Bytes then
+         Status := Truncated_Input;
+         return;
+      end if;
+
+      Magic := PSX.Endian.Read_U32_BE (Data, Offset);
+      if Magic /= VAG_Magic_BE then
+         Status := Invalid_Header;
+         return;
+      end if;
+
+      Ver      := PSX.Endian.Read_U32_BE (Data, Offset + 4);
+      Size_Val := PSX.Endian.Read_U32_BE (Data, Offset + 12);
+      Rate     := PSX.Endian.Read_U32_BE (Data, Offset + 16);
+      Ch       := Data (Offset + 30);
+
+      --  Strict sanity bounds to prevent false positives in raw sector scans
+      if Ver > 16#0001_0000#
+        or else Size_Val < SPU_Block_Bytes
+        or else Size_Val > Max_VAG
+        or else (Size_Val mod SPU_Block_Bytes) /= 0
+        or else Rate < 4000
+        or else Rate > 48000
+        or else (Ch /= 0 and then Ch /= 1 and then Ch /= 2)
+      then
+         Status := Invalid_Header;
+         return;
+      end if;
+
+      Info.Version     := Ver;
+      Info.Data_Size   := Size_Val;
+      Info.Sample_Rate := Sample_Rate_Hz (Rate);
+      Info.Channels    := (if Ch = 2 then 2 else 1);
+
+      for I in 0 .. 15 loop
+         declare
+            C : constant U8 := Data (Offset + 32 + I);
+         begin
+            if C >= 32 and then C <= 126 then
+               Info.Name (I + 1) := Character'Val (C);
+            else
+               Info.Name (I + 1) := ' ';
+            end if;
+         end;
+      end loop;
+
+      Info.Data_Offset := VAG_Header_Bytes;
+      Status           := Ok;
+   end Parse_VAG_Header_At;
+
    procedure Decode_Block_Samples
      (Data       : Byte_Array;
       Offset     : Natural;

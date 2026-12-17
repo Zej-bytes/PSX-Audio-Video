@@ -1,0 +1,4 @@
+pragma Detect_Blocking;
+pragma Restrictions (No_Exception_Handlers);
+pragma Restrictions (No_Recursion);
+pragma Restrictions (No_Allocators);

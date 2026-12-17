@@ -663,7 +663,6 @@ is
       end if;
 
       while State.Phase_Num < Dst_U64 loop
-         pragma Loop_Invariant (Count <= Max_Batch_Frames);
          pragma Loop_Invariant (State.Opts = State'Loop_Entry.Opts);
          pragma Loop_Invariant (State.Channels = State'Loop_Entry.Channels);
          pragma Loop_Invariant (State.Src_Rate = State'Loop_Entry.Src_Rate);

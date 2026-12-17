@@ -19,6 +19,8 @@ package Win32_Bindings is
    subtype HRSRC      is System.Address;
    subtype HGLOBAL    is System.Address;
    subtype HWAVEOUT   is System.Address;
+   subtype HDROP      is System.Address;
+   subtype PIDLIST_ABSOLUTE is System.Address;
    subtype GpImage    is System.Address;
    subtype GpGraphics is System.Address;
    subtype IStream    is System.Address;
@@ -67,6 +69,7 @@ package Win32_Bindings is
    LB_SETCURSEL         : constant UINT  := 16#0186#;
    LB_GETSELCOUNT       : constant UINT  := 16#0190#;
    LB_GETSELITEMS       : constant UINT  := 16#0191#;
+   LB_SELITEMRANGE      : constant UINT  := 16#019B#;
    LB_GETCARETINDEX     : constant UINT  := 16#019F#;
    LBN_SELCHANGE        : constant WORD  := 1;
 
@@ -93,10 +96,20 @@ package Win32_Bindings is
 
    --  Static styles
    SS_LEFT             : constant DWORD := 16#0000#;
+   SS_NOPREFIX         : constant DWORD := 16#0080#;
 
-   --  Progress Bar messages
+   --  Progress Bar & Trackbar messages
    PBM_SETRANGE32      : constant UINT  := 16#0406#;
    PBM_SETPOS          : constant UINT  := 16#0402#;
+   TBS_HORZ            : constant DWORD := 16#0000#;
+   TBS_NOTICKS         : constant DWORD := 16#0010#;
+   TBM_GETPOS          : constant UINT  := 16#0400#;
+   TBM_SETPOS          : constant UINT  := 16#0405#;
+   TBM_SETRANGEMIN     : constant UINT  := 16#0407#;
+   TBM_SETRANGEMAX     : constant UINT  := 16#0408#;
+   TB_THUMBPOSITION    : constant WORD  := 4;
+   TB_THUMBTRACK       : constant WORD  := 5;
+   TB_ENDTRACK         : constant WORD  := 8;
 
    --  Window Messages
    WM_CREATE           : constant UINT := 16#0001#;
@@ -106,10 +119,25 @@ package Win32_Bindings is
    WM_PAINT            : constant UINT := 16#000F#;
    WM_CLOSE            : constant UINT := 16#0010#;
    WM_SETFONT          : constant UINT := 16#0030#;
+   WM_KEYDOWN          : constant UINT := 16#0100#;
    WM_COMMAND          : constant UINT := 16#0111#;
    WM_TIMER            : constant UINT := 16#0113#;
+   WM_HSCROLL          : constant UINT := 16#0114#;
+   WM_DROPFILES        : constant UINT := 16#0233#;
    WM_DPICHANGED       : constant UINT := 16#02E0#;
    WM_APP              : constant UINT := 16#8000#;
+
+   --  Virtual Key codes & Shell constants
+   VK_SPACE            : constant WPARAM := 16#20#;
+   VK_PRIOR            : constant WPARAM := 16#21#;
+   VK_NEXT             : constant WPARAM := 16#22#;
+   VK_LEFT             : constant WPARAM := 16#25#;
+   VK_RIGHT            : constant WPARAM := 16#27#;
+   VK_CONTROL          : constant Interfaces.C.int := 16#11#;
+   VK_A                : constant WPARAM := 16#41#;
+   BIF_RETURNONLYFSDIRS : constant UINT := 16#0001#;
+   BIF_NEWDIALOGSTYLE   : constant UINT := 16#0040#;
+   SW_SHOWNORMAL        : constant Interfaces.C.int := 1;
 
    --  Misc constants
    CW_USEDEFAULT       : constant Interfaces.C.int  := -2147483648;
@@ -278,6 +306,18 @@ package Win32_Bindings is
    type INITCOMMONCONTROLSEX_Rec is record
       dwSize : DWORD := 8;
       dwICC  : DWORD := 16#0000_00FF#;
+   end record
+     with Convention => C;
+
+   type BROWSEINFOW is record
+      hwndOwner      : HWND             := Null_Handle;
+      pidlRoot       : PIDLIST_ABSOLUTE := Null_Handle;
+      pszDisplayName : System.Address   := System.Null_Address;
+      lpszTitle      : System.Address   := System.Null_Address;
+      ulFlags        : UINT             := 0;
+      lpfn           : System.Address   := System.Null_Address;
+      lParam         : Win32_Bindings.LPARAM := 0;
+      iImage         : Interfaces.C.int := 0;
    end record
      with Convention => C;
 
@@ -700,5 +740,46 @@ package Win32_Bindings is
 
    function CloseHandle (Obj : HANDLE) return BOOL
      with Import, Convention => Stdcall, External_Name => "CloseHandle";
+
+   --  User32 focus & key state queries
+   function GetFocus return HWND
+     with Import, Convention => Stdcall, External_Name => "GetFocus";
+
+   function GetKeyState (VKey : Interfaces.C.int) return Interfaces.Integer_16
+     with Import, Convention => Stdcall, External_Name => "GetKeyState";
+
+   --  Shell32 Drag-and-Drop, Folder Picker & ShellExecuteW + OLE32 CoTaskMemFree
+   procedure DragAcceptFiles (Wnd : HWND; Enable : BOOL)
+     with Import, Convention => Stdcall, External_Name => "DragAcceptFiles";
+
+   function DragQueryFileW
+     (Drop  : HDROP;
+      Index : UINT;
+      Buf   : System.Address;
+      Size  : UINT) return UINT
+     with Import, Convention => Stdcall, External_Name => "DragQueryFileW";
+
+   procedure DragFinish (Drop : HDROP)
+     with Import, Convention => Stdcall, External_Name => "DragFinish";
+
+   function ShellExecuteW
+     (Wnd        : HWND;
+      Operation  : System.Address;
+      File       : System.Address;
+      Parameters : System.Address;
+      Directory  : System.Address;
+      Show_Cmd   : Interfaces.C.int) return HINSTANCE
+     with Import, Convention => Stdcall, External_Name => "ShellExecuteW";
+
+   function SHBrowseForFolderW (BI : access BROWSEINFOW) return PIDLIST_ABSOLUTE
+     with Import, Convention => Stdcall, External_Name => "SHBrowseForFolderW";
+
+   function SHGetPathFromIDListW
+     (PIDL : PIDLIST_ABSOLUTE;
+      Path : System.Address) return BOOL
+     with Import, Convention => Stdcall, External_Name => "SHGetPathFromIDListW";
+
+   procedure CoTaskMemFree (Ptr : System.Address)
+     with Import, Convention => Stdcall, External_Name => "CoTaskMemFree";
 
 end Win32_Bindings;

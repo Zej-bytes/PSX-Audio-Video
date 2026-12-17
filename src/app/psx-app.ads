@@ -1,3 +1,5 @@
-package PSX.App is
-   pragma Pure;
+package PSX.App
+  with SPARK_Mode => Off,
+       Pure
+is
 end PSX.App;

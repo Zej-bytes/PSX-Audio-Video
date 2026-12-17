@@ -36,7 +36,8 @@ is
       Corrupt_Bitstream,
       Out_Of_Range,
       IO_Error,
-      Cancelled);
+      Cancelled,
+      Internal_Error);
 
    --  Clamp an I32 value into the signed 16-bit PCM range (-32768 .. 32767).
    function Clamp_I16 (Value : I32) return I16

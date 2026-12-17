@@ -52,7 +52,7 @@ if ($BoundaryScript -and $PythonExe -and (Test-Path $BoundaryScript)) {
 }
 
 New-Item -ItemType Directory -Force -Path obj\gui | Out-Null
-Write-Host "Compiling Win32 GUI resource (assets/extracting.gif)..."
+Write-Host "Compiling Win32 GUI resources (assets/extracting.gif, assets/Ada_PSX.jpg)..."
 Invoke-ToolchainTool "windres" @("-i", "src/gui/resources.rc", "-O", "coff", "-o", "obj/gui/resources.o")
 
 $BuildExtraArgs = @()
@@ -60,7 +60,11 @@ if ($Audit) {
     $BuildExtraArgs = @("-f", "-cargs", "-fstack-usage")
 }
 
+Write-Host "Verifying SPARK core compile-time restrictions (gnat_core.adc)..."
+Invoke-ToolchainTool "gprbuild" @("-f", "-p", "-P", "psx_core.gpr", "-XPSX_CORE_RESTRICT=on")
+
 Write-Host "Building CLI, GUI, and AUnit test suite..."
+Invoke-ToolchainTool "gprbuild" (@("-f", "-p", "-P", "psx_core.gpr") + $BuildExtraArgs)
 Invoke-ToolchainTool "gprbuild" (@("-p", "-P", "psx_cli.gpr") + $BuildExtraArgs)
 Invoke-ToolchainTool "gprbuild" (@("-p", "-P", "psx_gui.gpr") + $BuildExtraArgs)
 Invoke-ToolchainTool "gprbuild" (@("-p", "-P", "psx_tests.gpr") + $BuildExtraArgs)
@@ -105,9 +109,9 @@ if ($Prove) {
     }
     if ($ProverScript -and $PythonExe -and (Test-Path $ProverScript)) {
         Write-Host "Running GNATprove Silver proof via spark_prove_utilizer.py..."
-        Invoke-Checked $PythonExe @($ProverScript, "-P", "psx_core.gpr", "--mode=all", "--level=2", "--max-vcs=5", "--max-attempts=2", "--reset-state", "--", "--counterexamples=on", "--warnings=error", "-j0", "--report=statistics")
+        Invoke-Checked $PythonExe @($ProverScript, "-P", "psx_core.gpr", "--mode=all", "--level=2", "--max-vcs=5", "--max-attempts=2", "--reset-state", "--", "--counterexamples=on", "--warnings=error", "--checks-as-errors=on", "-j0", "--report=statistics")
     } else {
         Write-Host "Running GNATprove Silver proof on psx_core.gpr via Alire..."
-        Invoke-Checked $AlrExe @("-n", "exec", "--", "gnatprove", "-P", "psx_core.gpr", "--mode=all", "--level=2", "--counterexamples=on", "--warnings=error", "-j0", "--report=statistics")
+        Invoke-Checked $AlrExe @("-n", "exec", "--", "gnatprove", "-P", "psx_core.gpr", "--mode=all", "--level=2", "--counterexamples=on", "--warnings=error", "--checks-as-errors=on", "-j0", "--report=statistics")
     }
 }

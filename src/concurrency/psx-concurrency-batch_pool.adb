@@ -1,3 +1,5 @@
+with PSX.IO.Diag;
+
 package body PSX.Concurrency.Batch_Pool is
 
    procedure Run_Parallel_Batch
@@ -129,8 +131,8 @@ package body PSX.Concurrency.Batch_Pool is
                      begin
                         Execute (Ctx, First_Idx + Off, My_ID, St);
                      exception
-                        when others =>
-                           St := IO_Error;
+                        when E : others =>
+                           St := PSX.IO.Diag.Classify_Boundary_Exception (E, "Batch_Pool.Execute");
                      end;
                      if St = Ok then
                         Loc_Ok := Loc_Ok + 1;
@@ -149,8 +151,9 @@ package body PSX.Concurrency.Batch_Pool is
                end if;
             end loop;
          exception
-            when others =>
-               Dispatcher.Report_Batch (0, 1, IO_Error);
+            when E : others =>
+               Dispatcher.Report_Batch
+                 (0, 1, PSX.IO.Diag.Classify_Boundary_Exception (E, "Batch_Pool.Worker"));
          end Batch_Worker;
 
          Workers : array (1 .. Workers_Num) of Batch_Worker;

@@ -1,4 +1,6 @@
-package PSX.Concurrency is
+package PSX.Concurrency
+  with SPARK_Mode => Off
+is
 
    --  Returns recommended worker task count based on System.Multiprocessors.
    function Default_Worker_Count (Requested : Natural := 0) return Positive;

@@ -36,7 +36,9 @@ is
       Freq_Out  : out Block_Coeffs)
      with Global  => null,
           Depends => (Freq_Out => (ZigZag_In, Q_Scale, Q_Matrix)),
-          Post    => (for all K in Coeff_Index => Freq_Out (K) in -1024 .. 1023);
+          Post    => (for all K in Coeff_Index => Freq_Out (K) in -1024 .. 1023)
+                     and then (if (for all K in Coeff_Index => ZigZag_In (K) = 0) then
+                                 (for all K in Coeff_Index => Freq_Out (K) = 0));
 
    --  Exact separable 8x8 integer Inverse Discrete Cosine Transform (IDCT)
    --  matching PSX MDEC scale table (14-bit fixed-point cosine basis).
@@ -45,7 +47,9 @@ is
      (Freq_In    : Block_Coeffs;
       Pixels_Out : out Block_Pixels)
      with Global  => null,
-          Depends => (Pixels_Out => Freq_In);
+          Depends => (Pixels_Out => Freq_In),
+          Post    => (if (for all K in Coeff_Index => Freq_In (K) = 0) then
+                        (for all K in Coeff_Index => Pixels_Out (K) = 0));
 
    --  Convenience: dequantize and run 8x8 IDCT in one step.
    procedure Decode_Block
@@ -54,6 +58,8 @@ is
       Q_Matrix   : Quant_Matrix;
       Pixels_Out : out Block_Pixels)
      with Global  => null,
-          Depends => (Pixels_Out => (ZigZag_In, Q_Scale, Q_Matrix));
+          Depends => (Pixels_Out => (ZigZag_In, Q_Scale, Q_Matrix)),
+          Post    => (if (for all K in Coeff_Index => ZigZag_In (K) = 0) then
+                        (for all K in Coeff_Index => Pixels_Out (K) = 0));
 
 end PSX.Video.MDEC;

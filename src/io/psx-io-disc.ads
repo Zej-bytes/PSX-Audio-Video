@@ -36,6 +36,7 @@ package PSX.IO.Disc is
       Status : out Status_Code);
 
    --  Bulk contiguous read of Count sectors starting at Start_Index into Out_Buf.
+   --  Zero-initializes Out_Buf and fills Out_Buf (Out_Buf'First .. Out_Buf'First + Sectors_Got * Sector_Size (D) - 1).
    procedure Read_Sectors_Bulk
      (D           : in out Disc_Reader;
       Start_Index : Sector_Index;

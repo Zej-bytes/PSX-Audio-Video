@@ -3,14 +3,17 @@ with Win32_Bindings;
 
 package PSX.GUI.GIF is
 
-   --  Initialize GDI+ and load the extracting GIF animation:
-   --    1. Checks for an optional override at <exe_dir>\assets\extracting.gif
-   --       (or .\assets\extracting.gif).
-   --    2. Falls back to the embedded Win32 RCDATA resource (ID 1000).
-   --  Samples pixel (0, 0) from frame 0 for seamless dark letterbox bars.
+   --  Initialize GDI+ and load:
+   --    1. Extracting animation: <exe_dir>\assets\extracting.gif -> .\assets\extracting.gif
+   --       -> embedded Win32 RCDATA resource (ID 1000).
+   --    2. Idle preview artwork: <exe_dir>\assets\Ada_PSX.jpg -> .\assets\Ada_PSX.jpg
+   --       -> embedded Win32 RCDATA resource (ID 1001).
+   --  Samples pixel (0, 0) from each image for seamless dark letterbox bars.
    procedure Initialize;
 
    function Is_Loaded return Boolean;
+
+   function Is_Idle_Loaded return Boolean;
 
    procedure Reset_To_First_Frame;
 
@@ -22,6 +25,12 @@ package PSX.GUI.GIF is
    --  Flicker-free double-buffered paint of the active GIF frame centered with
    --  aspect-ratio fit inside Target.
    procedure Paint_Centered
+     (DC     : Win32_Bindings.HDC;
+      Target : Win32_Bindings.RECT);
+
+   --  Flicker-free double-buffered paint of the idle artwork (Ada_PSX.jpg) centered
+   --  with aspect-ratio fit inside Target when no media item is being previewed.
+   procedure Paint_Idle_Centered
      (DC     : Win32_Bindings.HDC;
       Target : Win32_Bindings.RECT);
 

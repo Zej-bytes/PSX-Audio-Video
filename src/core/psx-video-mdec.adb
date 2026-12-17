@@ -77,6 +77,9 @@ is
          end if;
          pragma Loop_Invariant
            (for all M in Coeff_Index => Freq_Out (M) in -1024 .. 1023);
+         pragma Loop_Invariant
+           (if (for all M in Coeff_Index => ZigZag_In (M) = 0) then
+              (for all M in Coeff_Index => Freq_Out (M) = 0));
       end loop;
    end Dequantize_Block;
 
@@ -96,7 +99,13 @@ is
 
       --  Pass 1: 1D IDCT across rows (horizontal)
       for Row in 0 .. 7 loop
+         pragma Loop_Invariant
+           (if (for all K in Coeff_Index => Freq_In (K) = 0) then
+              (for all K in Coeff_Index => Temp (K) = 0));
          for X in 0 .. 7 loop
+            pragma Loop_Invariant
+              (if (for all K in Coeff_Index => Freq_In (K) = 0) then
+                 (for all K in Coeff_Index => Temp (K) = 0));
             Sum := 0;
             for U in 0 .. 7 loop
                C := Clamp_Coeff (Freq_In (Row * 8 + U));
@@ -104,6 +113,8 @@ is
                Sum := Sum + C * IDCT_Basis (U, X);
                pragma Loop_Invariant
                  (Sum in -(I32 (U + 1) * 8_227_840) .. I32 (U + 1) * 8_227_840);
+               pragma Loop_Invariant
+                 (if (for all K in Coeff_Index => Freq_In (K) = 0) then Sum = 0);
             end loop;
             --  Keep 3 fractional bits (scale = 2^3 -> divide by 2^11 = 2048) for precision
             if Sum >= 0 then
@@ -117,13 +128,21 @@ is
       --  Pass 2: 1D IDCT down columns (vertical) in 64-bit accumulator without
       --  intermediate clamping or double-rounding.
       for Col in 0 .. 7 loop
+         pragma Loop_Invariant
+           (if (for all K in Coeff_Index => Freq_In (K) = 0) then
+              (for all K in Coeff_Index => Pixels_Out (K) = 0));
          for Y in 0 .. 7 loop
+            pragma Loop_Invariant
+              (if (for all K in Coeff_Index => Freq_In (K) = 0) then
+                 (for all K in Coeff_Index => Pixels_Out (K) = 0));
             Sum2 := 0;
             for V in 0 .. 7 loop
                --  |Temp| <= 32,768, |Basis| <= 8035 => |term| <= 263,290,880; 8 terms <= 2.11B
                Sum2 := Sum2 + I64 (Temp (V * 8 + Col)) * I64 (IDCT_Basis (V, Y));
                pragma Loop_Invariant
                  (Sum2 in -(I64 (V + 1) * 263_290_880) .. I64 (V + 1) * 263_290_880);
+               pragma Loop_Invariant
+                 (if (for all K in Coeff_Index => Freq_In (K) = 0) then Sum2 = 0);
             end loop;
             --  Single-step symmetric rounding by 2^(14 + 3) = 131072
             Pixels_Out (Y * 8 + Col) := Clamp_Spatial (Round_Div_131072 (Sum2));

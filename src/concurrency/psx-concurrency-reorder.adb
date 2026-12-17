@@ -49,6 +49,7 @@ package body PSX.Concurrency.Reorder is
       begin
          if Aborted or else not Ready (Slot) then
             Seq      := Next_Out;
+            Item     := Null_Element;
             Got_Item := False;
             return;
          end if;
@@ -85,6 +86,7 @@ package body PSX.Concurrency.Reorder is
                return;
             end if;
          end loop;
+         Item     := Null_Element;
          Got_Item := False;
       end Drain_Unconsumed;
 

@@ -30,3 +30,22 @@ psx_extracted/
 *.avi
 *.png
 *.bmp
+
+# Audit reports, analyzer outputs & compiler logs
+audit_reports/
+*.log
+*.sarif
+*.su
+*.cgpr
+adalang_analyzer.cfg
+
+# AI agent, skills & local IDE state
+.gemini/
+.claude/
+.agent/
+.agents/
+skills/
+AGENTS.md
+CLAUDE.md
+.vscode/
+.idea/

@@ -199,10 +199,16 @@ package body Test_Phase1 is
          Value : Natural := 0;
       end record;
 
+      Null_Work_Item : constant Work_Item := (0, 0);
+
       package Work_Queue is new PSX.Concurrency.Ring_Buffer
-        (Element_Type => Work_Item, Capacity => 16);
+        (Element_Type => Work_Item,
+         Null_Element => Null_Work_Item,
+         Capacity     => 16);
       package Out_Reorder is new PSX.Concurrency.Reorder
-        (Element_Type => Natural, Window_Size => 32);
+        (Element_Type => Natural,
+         Null_Element => 0,
+         Window_Size  => 32);
 
       Total_Items : constant Natural := 200;
       In_Q        : Work_Queue.Bounded_Queue;

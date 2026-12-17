@@ -54,6 +54,23 @@ is
           Pre     => Data'First = 0,
           Post    => (if Status = Ok then Info.Data_Offset = VAG_Header_Bytes);
 
+   --  Parse and strictly validate a 48-byte PlayStation .VAG header at Offset
+   --  inside a CD-ROM sector buffer (rejects false-positive "VAGp" matches).
+   procedure Parse_VAG_Header_At
+     (Data   : Byte_Array;
+      Offset : Natural;
+      Info   : out VAG_Info;
+      Status : out Status_Code)
+     with Global  => null,
+          Depends => (Info   => (Data, Offset),
+                      Status => (Data, Offset)),
+          Pre     => Data'First = 0
+                     and then Offset <= Data'Length,
+          Post    => (if Status = Ok then
+                         Info.Data_Offset = VAG_Header_Bytes
+                         and then Info.Data_Size >= SPU_Block_Bytes
+                         and then Info.Data_Size <= 16 * 1024 * 1024);
+
    --  Decode one 16-byte SPU ADPCM block into 28 signed 16-bit PCM samples.
    procedure Decode_Block
      (Data       : Byte_Array;

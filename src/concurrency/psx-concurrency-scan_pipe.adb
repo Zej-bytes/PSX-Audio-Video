@@ -1,4 +1,7 @@
+with Ada.Containers.Ordered_Sets;
 with Ada.Directories;
+with Ada.IO_Exceptions;
+with PSX.IO.Diag;
 with Ada.Characters.Handling;
 with Ada.Strings.Fixed;
 with Ada.Strings;
@@ -26,11 +29,19 @@ package body PSX.Concurrency.Scan_Pipe is
       Data         : PSX.IO.Files.Byte_Array_Access := null;
    end record;
 
-   package Chunk_Queue_Pkg is new PSX.Concurrency.Ring_Buffer
-     (Element_Type => Sector_Chunk, Capacity => 4);
+   Null_Sector_Chunk : constant Sector_Chunk := (others => <>);
 
-   Max_ISO_Depth : constant := 8;
+   package Chunk_Queue_Pkg is new PSX.Concurrency.Ring_Buffer
+     (Element_Type => Sector_Chunk,
+      Null_Element => Null_Sector_Chunk,
+      Capacity     => 4);
+
+   Max_ISO_Depth      : constant := 8;
+   Max_ISO_Dir_Visits : constant := 4_096;
    type Visited_LBA_Stack is array (0 .. Max_ISO_Depth) of Sector_Index;
+
+   package Visited_LBA_Sets is new Ada.Containers.Ordered_Sets
+     (Element_Type => Sector_Index);
 
    procedure Walk_ISO_Directory
      (D          : in out PSX.IO.Disc.Disc_Reader;
@@ -39,6 +50,9 @@ package body PSX.Concurrency.Scan_Pipe is
       Prefix     : String;
       Depth      : Natural;
       Ancestors  : in out Visited_LBA_Stack;
+      Visited    : in out Visited_LBA_Sets.Set;
+      Visits     : in out Natural;
+      Cancel     : Cancel_Token_Access;
       Pipeline   : in out PSX.Index.Claim_Pipeline;
       Items      : in out PSX.Index.Disc_Item_Array;
       Item_Count : in out Natural)
@@ -52,7 +66,12 @@ package body PSX.Concurrency.Scan_Pipe is
       Entries    : PSX.CD.ISO9660.Dir_Entry_Array (0 .. PSX.CD.ISO9660.Max_Entries_Per_Sec - 1);
       Ent_Cnt    : Natural;
    begin
-      if Depth > Max_ISO_Depth or else Dir_LBA >= Total_Secs then
+      if Depth > Max_ISO_Depth
+        or else Dir_LBA >= Total_Secs
+        or else Visits >= Max_ISO_Dir_Visits
+        or else (Cancel /= null and then Cancel.Is_Cancelled)
+        or else Visited.Contains (Dir_LBA)
+      then
          return;
       end if;
       for A in 0 .. Depth - 1 loop
@@ -61,9 +80,13 @@ package body PSX.Concurrency.Scan_Pipe is
          end if;
       end loop;
       Ancestors (Depth) := Dir_LBA;
+      Visited.Insert (Dir_LBA);
+      Visits := Visits + 1;
 
       for S in 0 .. Num_Secs - 1 loop
-         if S >= Total_Secs - Dir_LBA then
+         if S >= Total_Secs - Dir_LBA
+           or else (Cancel /= null and then Cancel.Is_Cancelled)
+         then
             exit;
          end if;
          PSX.IO.Disc.Read_Sector (D, Dir_LBA + S, Sec_Buf, St);
@@ -97,7 +120,8 @@ package body PSX.Concurrency.Scan_Pipe is
                               if Child_LBA /= Dir_LBA then
                                  Walk_ISO_Directory
                                    (D, Child_LBA, Ent.Data_Size,
-                                    Full_Name, Depth + 1, Ancestors, Pipeline, Items, Item_Count);
+                                    Full_Name, Depth + 1, Ancestors, Visited, Visits, Cancel,
+                                    Pipeline, Items, Item_Count);
                               end if;
                            end;
                         elsif Item_Count < Items'Length then
@@ -160,9 +184,10 @@ package body PSX.Concurrency.Scan_Pipe is
       function Is_Cancelled return Boolean is
         (Cancel /= null and then Cancel.Is_Cancelled);
    begin
-      Catalog.Disc_Path     := To_Unbounded_String (Disc_Path);
-      Catalog.Volume_ID     := Null_Unbounded_String;
-      Catalog.Total_Sectors := 0;
+      Catalog.Disc_Path       := To_Unbounded_String (Disc_Path);
+      Catalog.Volume_ID       := Null_Unbounded_String;
+      Catalog.Total_Sectors   := 0;
+      Catalog.Truncated_Items := 0;
       Catalog.Items.Clear;
 
       PSX.IO.Disc.Open (D, Disc_Path, Open_St);
@@ -192,6 +217,8 @@ package body PSX.Concurrency.Scan_Pipe is
             PVD       : PSX.CD.ISO9660.PVD_Info;
             PVD_St    : Status_Code;
             Ancestors : Visited_LBA_Stack := (others => 0);
+            Visited   : Visited_LBA_Sets.Set;
+            Visits    : Natural := 0;
          begin
             PSX.IO.Disc.Read_Sector (D, PSX.CD.ISO9660.PVD_Sector_LBA, Sec_Buf, PVD_St);
             if PVD_St = Ok then
@@ -211,15 +238,21 @@ package body PSX.Concurrency.Scan_Pipe is
                           (Ada.Strings.Fixed.Trim (PVD.Volume_ID, Ada.Strings.Both));
                         Walk_ISO_Directory
                           (D, Sector_Index (PVD.Root_Dir_LBA), PVD.Root_Dir_Size,
-                           "", 0, Ancestors, Pipeline, Item_Buf.all, Item_Count);
+                           "", 0, Ancestors, Visited, Visits, Cancel,
+                           Pipeline, Item_Buf.all, Item_Count);
                      end if;
                   end;
                end if;
             end if;
          exception
-            when others =>
+            when Ada.IO_Exceptions.Name_Error
+               | Ada.IO_Exceptions.Use_Error
+               | Ada.IO_Exceptions.Device_Error
+               | Ada.IO_Exceptions.End_Error
+               | Ada.IO_Exceptions.Data_Error
+               | Ada.IO_Exceptions.Status_Error =>
                --  rationale: corrupt ISO-9660 metadata must not abort raw sector media scanning
-               null;
+               Visited.Clear;
          end;
       end if;
 
@@ -290,15 +323,16 @@ package body PSX.Concurrency.Scan_Pipe is
             end loop;
             Chunk_Q.Close;
          exception
-            when others =>
+            when E : others =>
                PSX.IO.Files.Free_Bytes (Buf);
-               Read_Status.Set_Error (IO_Error);
+               Read_Status.Set_Error
+                 (PSX.IO.Diag.Classify_Boundary_Exception (E, "Scan_Pipe.Reader_Task"));
                Chunk_Q.Abort_All;
          end Reader_Task;
 
          Ch      : Sector_Chunk;
          Got_Ch  : Boolean;
-         Sec_Raw : Byte_Array (0 .. PSX.CD.Max_Sector_Size - 1);
+         Sec_Raw : Byte_Array (0 .. PSX.CD.Max_Sector_Size - 1) := (others => 0);
          Parsed  : PSX.CD.Parsed_Sector;
       begin
          begin
@@ -347,10 +381,10 @@ package body PSX.Concurrency.Scan_Pipe is
                end if;
             end loop;
          exception
-            when others =>
+            when E : others =>
                PSX.IO.Files.Free_Bytes (Ch.Data);
                Chunk_Q.Abort_All;
-               Final_St := IO_Error;
+               Final_St := PSX.IO.Diag.Classify_Boundary_Exception (E, "Scan_Pipe.Consumer");
          end;
 
          if Final_St = Ok and then Read_Status.Get_Error /= Ok then
@@ -447,6 +481,7 @@ package body PSX.Concurrency.Scan_Pipe is
 
       if Final_St = Ok then
          PSX.Index.Flush_Pipeline (Pipeline, Item_Buf.all, Item_Count);
+         Catalog.Truncated_Items := Pipeline.Truncated_Count;
          PSX.Index.Link_Hierarchy (Item_Buf.all, Item_Count);
 
          --  Emit items in hierarchical tree order:
@@ -489,13 +524,13 @@ package body PSX.Concurrency.Scan_Pipe is
       Free_Items (Item_Buf);
       Status := Final_St;
    exception
-      when others =>
+      when E : others =>
          Chunk_Q.Abort_All;
          if PSX.IO.Disc.Is_Open (D) then
             PSX.IO.Disc.Close (D);
          end if;
          Free_Items (Item_Buf);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Scan_Pipe.Scan_Disc_Concurrent");
    end Scan_Disc_Concurrent;
 
 end PSX.Concurrency.Scan_Pipe;

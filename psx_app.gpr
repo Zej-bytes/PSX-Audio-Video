@@ -14,6 +14,8 @@ project PSX_App is
         ("-gnat12",
          "-gnatwa",
          "-gnatwe",
+         "-gnatVa",
+         "-gnatVM",
          "-O2",
          "-gnata");
    end Compiler;

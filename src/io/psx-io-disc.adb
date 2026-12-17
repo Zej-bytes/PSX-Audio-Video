@@ -1,6 +1,7 @@
 with Ada.Streams;
 with Ada.Directories;
 with Ada.Characters.Handling;
+with PSX.IO.Diag;
 
 package body PSX.IO.Disc is
 
@@ -118,9 +119,9 @@ package body PSX.IO.Disc is
          Status := Ok;
       end;
    exception
-      when others =>
+      when E : others =>
          Close (D);
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Disc.Open");
    end Open;
 
    procedure Close (D : in out Disc_Reader) is
@@ -195,8 +196,8 @@ package body PSX.IO.Disc is
          Status := Ok;
       end;
    exception
-      when others =>
-         Status := IO_Error;
+      when E : others =>
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Disc.Read_Sector");
    end Read_Sector;
 
    procedure Read_Sectors_Bulk
@@ -214,6 +215,7 @@ package body PSX.IO.Disc is
       Pos        : U64;
       Got_Bytes  : Natural;
    begin
+      Out_Buf     := (others => 0);
       Sectors_Got := 0;
       if not D.Opened then
          Status := IO_Error;
@@ -273,8 +275,8 @@ package body PSX.IO.Disc is
       end;
       Status := Ok;
    exception
-      when others =>
-         Status := IO_Error;
+      when E : others =>
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Disc.Read_Sectors_Bulk");
    end Read_Sectors_Bulk;
 
 end PSX.IO.Disc;

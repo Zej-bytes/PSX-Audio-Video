@@ -1,4 +1,5 @@
 with Ada.Command_Line;
+with Ada.Containers.Vectors;
 with Ada.Text_IO;
 with Ada.Strings;
 with Ada.Strings.Fixed;
@@ -7,12 +8,14 @@ with Ada.Characters.Handling;
 with PSX;
 with PSX.CD;
 with PSX.Audio.Enhance;
+with PSX.Image;
 with PSX.Video;
 with PSX.Video.Enhance;
 with PSX.Video.Variants;
 with PSX.Index;
 with PSX.IO.Index_File;
 with PSX.Concurrency;
+with PSX.App.Catalog_Filter;
 with PSX.App.Controller;
 
 procedure PSX_CLI_Main is
@@ -23,21 +26,43 @@ procedure PSX_CLI_Main is
    package SU  renames Ada.Strings.Unbounded;
    package CH  renames Ada.Characters.Handling;
    use type PSX.Status_Code;
+   use type PSX.Index.Item_Kind;
+   use type PSX.App.Catalog_Filter.File_Type_Filter;
+   use type PSX.App.Controller.Video_Output_Format;
+
+   type ID_Range is record
+      First_ID : Natural := 0;
+      Last_ID  : Natural := 0;
+   end record;
+
+   package ID_Range_Vectors is new Ada.Containers.Vectors
+     (Index_Type   => Natural,
+      Element_Type => ID_Range);
 
    procedure Print_Usage is
    begin
       TIO.Put_Line ("PSX-Audio-Video (Ada/SPARK PlayStation 1 Media Converter)");
       TIO.Put_Line ("Usage:");
-      TIO.Put_Line ("  psxdec_cli scan <disc.bin|.cue|.iso|.mdf> [-o <index.idx>]");
-      TIO.Put_Line ("  psxdec_cli info <index.idx>");
-      TIO.Put_Line ("  psxdec_cli extract <disc> -x <index.idx> [-i <id> | --all] -o <outdir> [options]");
+      TIO.Put_Line ("  psxdec_cli scan <disc.bin|.cue|.iso|.mdf|.ecm> [-o <index.idx>] [--json]");
+      TIO.Put_Line ("  psxdec_cli info <index.idx> [filter options] [--json]");
+      TIO.Put_Line ("  psxdec_cli extract <disc> [-x <index.idx>] [-i <id|a-b,...> | --all | filters] -o <outdir|-> [options]");
       TIO.Put_Line ("  psxdec_cli convert <input.tim|.vag|.bs|.str|.xa> -o <output> [options]");
-      TIO.Put_Line ("Options:");
+      TIO.Put_Line ("Selection & Filtering:");
+      TIO.Put_Line ("  -i <spec>                  Item ID, comma list, or range (e.g. 5 or 10-25,42)");
+      TIO.Put_Line ("  --type <kind>              all|video|audio|xa|cdda|spu|tim|iso");
+      TIO.Put_Line ("  --search <terms>           Keep items matching all space-separated terms");
+      TIO.Put_Line ("  --exclude <terms>          Exclude items matching any space-separated term");
+      TIO.Put_Line ("  --json                     Emit machine-readable JSON catalog (info/scan)");
+      TIO.Put_Line ("General Options:");
       TIO.Put_Line ("  --jobs N                   Worker thread count (default: auto CPU cores)");
-      TIO.Put_Line ("  --vfmt avi|png|bmp|y4m     Video output format (default: avi)");
+      TIO.Put_Line ("  --vfmt avi|png|bmp|y4m     Video output format (default: avi; -o - pipes y4m)");
       TIO.Put_Line ("  --ifmt png|bmp             Image output format (default: png)");
       TIO.Put_Line ("  --palette N                TIM CLUT palette index (default: 0)");
+      TIO.Put_Line ("  --all-palettes             Export every CLUT palette for multi-palette TIMs");
+      TIO.Put_Line ("  --alpha psx|opaque|stp     TIM transparency handling (default: psx)");
       TIO.Put_Line ("  --chroma nearest|bilinear  MDEC 4:2:0 chroma upsampling");
+      TIO.Put_Line ("  --preserve-tree            Mirror ISO-9660 directory tree under output dir");
+      TIO.Put_Line ("  --skip-existing            Skip items whose output file already exists");
       TIO.Put_Line ("Video Enhancements (all OFF by default):");
       TIO.Put_Line ("  --deblock                  Adaptive 8x8 MDEC deblocking filter");
       TIO.Put_Line ("  --dering                   3x3 edge-preserving deringing filter");
@@ -62,50 +87,6 @@ procedure PSX_CLI_Main is
       TIO.Put_Line ("  --resample native|44100|48000  Windowed-sinc band-limited audio resampler");
    end Print_Usage;
 
-   procedure Print_Catalog_Summary (Cat : PSX.IO.Index_File.Disc_Catalog) is
-   begin
-      TIO.Put_Line ("Disc:    " & SU.To_String (Cat.Disc_Path));
-      TIO.Put_Line ("Volume:  " & SU.To_String (Cat.Volume_ID));
-      TIO.Put_Line ("Format:  " & PSX.CD.Sector_Format'Image (Cat.Sector_Fmt)
-                    & " (" & SF.Trim (PSX.Sector_Count'Image (Cat.Total_Sectors), Ada.Strings.Both) & " sectors)");
-      TIO.Put_Line ("Items:   " & SF.Trim (Natural'Image (Natural (Cat.Items.Length)), Ada.Strings.Both));
-      TIO.Put_Line ("------------------------------------------------------------------------");
-      for I in 0 .. Natural (Cat.Items.Length) - 1 loop
-         declare
-            It : constant PSX.Index.Disc_Item := Cat.Items.Element (I);
-         begin
-            TIO.Put ("[" & SF.Trim (Natural'Image (It.ID), Ada.Strings.Both) & "] "
-                     & PSX.Index.Item_Kind'Image (It.Kind) & " "
-                     & PSX.IO.Index_File.Item_Display_Name (It)
-                     & " sectors=" & SF.Trim (PSX.Sector_Index'Image (It.Start_Sector), Ada.Strings.Both)
-                     & ".." & SF.Trim (PSX.Sector_Index'Image (It.End_Sector), Ada.Strings.Both));
-            case It.Kind is
-               when PSX.Index.Kind_Video_STR =>
-                  TIO.Put (" variant=" & PSX.Video.Variants.Variant_Short_Name (It.Variant)
-                           & " " & SF.Trim (Natural'Image (It.Width), Ada.Strings.Both) & "x"
-                           & SF.Trim (Natural'Image (It.Height), Ada.Strings.Both)
-                           & " frames=" & SF.Trim (Natural'Image (It.Frame_Count), Ada.Strings.Both)
-                           & " fps=" & SF.Trim (Positive'Image (It.FPS_Num), Ada.Strings.Both));
-               when PSX.Index.Kind_Audio_XA =>
-                  TIO.Put (" " & SF.Trim (Natural'Image (It.Sample_Rate), Ada.Strings.Both) & "Hz "
-                           & SF.Trim (Natural'Image (It.Channels), Ada.Strings.Both) & "ch "
-                           & SF.Trim (Natural'Image (It.Bits_Per_Sample), Ada.Strings.Both) & "bit"
-                           & " ch=" & SF.Trim (PSX.U8'Image (It.XA_Channel), Ada.Strings.Both));
-               when PSX.Index.Kind_Audio_CDDA =>
-                  TIO.Put (" track=" & SF.Trim (Natural'Image (It.CDDA_Track), Ada.Strings.Both)
-                           & " 44100Hz 2ch 16bit PCM");
-               when PSX.Index.Kind_Image_TIM =>
-                  TIO.Put (" " & SF.Trim (Natural'Image (It.Width), Ada.Strings.Both) & "x"
-                           & SF.Trim (Natural'Image (It.Height), Ada.Strings.Both)
-                           & " pals=" & SF.Trim (Positive'Image (It.TIM_Palettes), Ada.Strings.Both));
-               when others =>
-                  null;
-            end case;
-            TIO.New_Line;
-         end;
-      end loop;
-   end Print_Catalog_Summary;
-
    function Try_Parse_Natural (S : String; Val : out Natural) return Boolean is
    begin
       Val := Natural'Value (S);
@@ -116,11 +97,225 @@ procedure PSX_CLI_Main is
          return False;
    end Try_Parse_Natural;
 
+   function Try_Parse_ID_Spec (Spec : String; Ranges : in out ID_Range_Vectors.Vector) return Boolean is
+      Pos : Natural := Spec'First;
+   begin
+      if Spec'Length = 0 then
+         return False;
+      end if;
+      while Pos <= Spec'Last loop
+         declare
+            Comma : constant Natural := SF.Index (Spec (Pos .. Spec'Last), ",");
+            Seg_Last : constant Natural := (if Comma = 0 then Spec'Last else Comma - 1);
+            Seg : constant String := SF.Trim (Spec (Pos .. Seg_Last), Ada.Strings.Both);
+            Dash : Natural;
+            Lo, Hi : Natural;
+         begin
+            if Seg'Length = 0 then
+               return False;
+            end if;
+            Dash := SF.Index (Seg, "-");
+            if Dash = 0 then
+               if not Try_Parse_Natural (Seg, Lo) then
+                  return False;
+               end if;
+               Ranges.Append ((First_ID => Lo, Last_ID => Lo));
+            else
+               if not Try_Parse_Natural (Seg (Seg'First .. Dash - 1), Lo)
+                 or else not Try_Parse_Natural (Seg (Dash + 1 .. Seg'Last), Hi)
+                 or else Hi < Lo
+               then
+                  return False;
+               end if;
+               Ranges.Append ((First_ID => Lo, Last_ID => Hi));
+            end if;
+            exit when Comma = 0;
+            Pos := Comma + 1;
+         end;
+      end loop;
+      return True;
+   end Try_Parse_ID_Spec;
+
+   function Matches_ID_Ranges (ID : Natural; Ranges : ID_Range_Vectors.Vector) return Boolean is
+   begin
+      if Ranges.Is_Empty then
+         return True;
+      end if;
+      for R of Ranges loop
+         if ID >= R.First_ID and then ID <= R.Last_ID then
+            return True;
+         end if;
+      end loop;
+      return False;
+   end Matches_ID_Ranges;
+
+   function JSON_Escape (S : String) return String is
+      Res : SU.Unbounded_String := SU.Null_Unbounded_String;
+   begin
+      for C of S loop
+         if C = '"' then
+            SU.Append (Res, "\""");
+         elsif C = '\' then
+            SU.Append (Res, "\\");
+         elsif C = ASCII.LF then
+            SU.Append (Res, "\n");
+         elsif C = ASCII.CR then
+            SU.Append (Res, "\r");
+         elsif C = ASCII.HT then
+            SU.Append (Res, "\t");
+         elsif Character'Pos (C) >= 32 then
+            SU.Append (Res, C);
+         end if;
+      end loop;
+      return SU.To_String (Res);
+   end JSON_Escape;
+
+   function Trim_Nat (V : Natural) return String is
+     (SF.Trim (Natural'Image (V), Ada.Strings.Both));
+
+   function Trim_Int (V : Integer) return String is
+     (SF.Trim (Integer'Image (V), Ada.Strings.Both));
+
+   function Trim_U64 (V : PSX.U64) return String is
+     (SF.Trim (PSX.U64'Image (V), Ada.Strings.Both));
+
+   procedure Print_Catalog_JSON
+     (Cat     : PSX.IO.Index_File.Disc_Catalog;
+      Visible : PSX.App.Catalog_Filter.Index_Vectors.Vector)
+   is
+   begin
+      TIO.Put_Line ("{");
+      TIO.Put_Line ("  ""disc"": """ & JSON_Escape (SU.To_String (Cat.Disc_Path)) & """,");
+      TIO.Put_Line ("  ""volume"": """ & JSON_Escape (SU.To_String (Cat.Volume_ID)) & """,");
+      TIO.Put_Line ("  ""format"": """ & PSX.CD.Sector_Format'Image (Cat.Sector_Fmt) & """,");
+      TIO.Put_Line ("  ""total_sectors"": " & Trim_Nat (Cat.Total_Sectors) & ",");
+      TIO.Put_Line ("  ""total_items"": " & Trim_Nat (Natural (Cat.Items.Length)) & ",");
+      TIO.Put_Line ("  ""truncated_items"": " & Trim_Nat (Cat.Truncated_Items) & ",");
+      TIO.Put_Line ("  ""items"": [");
+      for K in 0 .. Natural (Visible.Length) - 1 loop
+         declare
+            It  : constant PSX.Index.Disc_Item := Cat.Items.Element (Visible.Element (K));
+            Sep : constant String := (if K + 1 < Natural (Visible.Length) then "," else "");
+         begin
+            TIO.Put ("    {""id"": " & Trim_Nat (It.ID)
+                     & ", ""parent_id"": " & Trim_Int (It.Parent_ID)
+                     & ", ""kind"": """ & PSX.Index.Item_Kind'Image (It.Kind) & """"
+                     & ", ""name"": """ & JSON_Escape (PSX.IO.Index_File.Item_Display_Name (It)) & """"
+                     & ", ""start_sector"": " & Trim_Nat (It.Start_Sector)
+                     & ", ""end_sector"": " & Trim_Nat (It.End_Sector)
+                     & ", ""byte_size"": " & Trim_U64 (It.Byte_Size));
+            case It.Kind is
+               when PSX.Index.Kind_Video_STR =>
+                  TIO.Put (", ""variant"": """ & PSX.Video.Variants.Variant_Short_Name (It.Variant) & """"
+                           & ", ""width"": " & Trim_Nat (It.Width)
+                           & ", ""height"": " & Trim_Nat (It.Height)
+                           & ", ""frames"": " & Trim_Nat (It.Frame_Count)
+                           & ", ""fps"": " & Trim_Nat (It.FPS_Num));
+               when PSX.Index.Kind_Audio_XA =>
+                  TIO.Put (", ""sample_rate"": " & Trim_Nat (It.Sample_Rate)
+                           & ", ""channels"": " & Trim_Nat (It.Channels)
+                           & ", ""bits"": " & Trim_Nat (It.Bits_Per_Sample)
+                           & ", ""xa_file"": " & Trim_Nat (Natural (It.XA_File_Number))
+                           & ", ""xa_channel"": " & Trim_Nat (Natural (It.XA_Channel)));
+               when PSX.Index.Kind_Audio_SPU =>
+                  TIO.Put (", ""sample_rate"": " & Trim_Nat (It.Sample_Rate)
+                           & ", ""channels"": " & Trim_Nat (It.Channels)
+                           & ", ""bits"": " & Trim_Nat (It.Bits_Per_Sample));
+               when PSX.Index.Kind_Audio_CDDA =>
+                  TIO.Put (", ""track"": " & Trim_Nat (It.CDDA_Track)
+                           & ", ""sample_rate"": 44100, ""channels"": 2, ""bits"": 16");
+               when PSX.Index.Kind_Image_TIM =>
+                  TIO.Put (", ""width"": " & Trim_Nat (It.Width)
+                           & ", ""height"": " & Trim_Nat (It.Height)
+                           & ", ""palettes"": " & Trim_Nat (It.TIM_Palettes));
+               when PSX.Index.Kind_ISO_File =>
+                  null;
+            end case;
+            TIO.Put_Line ("}" & Sep);
+         end;
+      end loop;
+      TIO.Put_Line ("  ]");
+      TIO.Put_Line ("}");
+   end Print_Catalog_JSON;
+
+   procedure Print_Catalog_Summary
+     (Cat     : PSX.IO.Index_File.Disc_Catalog;
+      Visible : PSX.App.Catalog_Filter.Index_Vectors.Vector)
+   is
+   begin
+      TIO.Put_Line ("Disc:    " & SU.To_String (Cat.Disc_Path));
+      TIO.Put_Line ("Volume:  " & SU.To_String (Cat.Volume_ID));
+      TIO.Put_Line ("Format:  " & PSX.CD.Sector_Format'Image (Cat.Sector_Fmt)
+                    & " (" & Trim_Nat (Cat.Total_Sectors) & " sectors)");
+      TIO.Put_Line ("Items:   " & Trim_Nat (Natural (Visible.Length))
+                    & (if Natural (Visible.Length) /= Natural (Cat.Items.Length)
+                       then " shown of " & Trim_Nat (Natural (Cat.Items.Length))
+                       else ""));
+      if Cat.Truncated_Items > 0 then
+         TIO.Put_Line
+           (TIO.Standard_Error,
+            "Warning: catalog reached limit (" & Trim_Nat (PSX.Index.Max_Index_Items)
+            & " items); " & Trim_Nat (Cat.Truncated_Items) & " additional item(s) omitted.");
+      end if;
+      TIO.Put_Line ("------------------------------------------------------------------------");
+      for K in 0 .. Natural (Visible.Length) - 1 loop
+         declare
+            It : constant PSX.Index.Disc_Item := Cat.Items.Element (Visible.Element (K));
+         begin
+            TIO.Put ("[" & Trim_Nat (It.ID) & "] "
+                     & PSX.Index.Item_Kind'Image (It.Kind) & " "
+                     & PSX.IO.Index_File.Item_Display_Name (It)
+                     & " sectors=" & Trim_Nat (It.Start_Sector)
+                     & ".." & Trim_Nat (It.End_Sector));
+            case It.Kind is
+               when PSX.Index.Kind_Video_STR =>
+                  TIO.Put (" variant=" & PSX.Video.Variants.Variant_Short_Name (It.Variant)
+                           & " " & Trim_Nat (It.Width) & "x" & Trim_Nat (It.Height)
+                           & " frames=" & Trim_Nat (It.Frame_Count)
+                           & " fps=" & Trim_Nat (It.FPS_Num));
+               when PSX.Index.Kind_Audio_XA =>
+                  TIO.Put (" " & Trim_Nat (It.Sample_Rate) & "Hz "
+                           & Trim_Nat (It.Channels) & "ch "
+                           & Trim_Nat (It.Bits_Per_Sample) & "bit"
+                           & " ch=" & Trim_Nat (Natural (It.XA_Channel)));
+               when PSX.Index.Kind_Audio_SPU =>
+                  TIO.Put (" " & Trim_Nat (It.Sample_Rate) & "Hz "
+                           & Trim_Nat (It.Channels) & "ch 4bit SPU");
+               when PSX.Index.Kind_Audio_CDDA =>
+                  TIO.Put (" track=" & Trim_Nat (It.CDDA_Track)
+                           & " 44100Hz 2ch 16bit PCM");
+               when PSX.Index.Kind_Image_TIM =>
+                  TIO.Put (" " & Trim_Nat (It.Width) & "x" & Trim_Nat (It.Height)
+                           & " pals=" & Trim_Nat (It.TIM_Palettes));
+               when others =>
+                  null;
+            end case;
+            TIO.New_Line;
+         end;
+      end loop;
+   end Print_Catalog_Summary;
+
+   function Parent_ISO_Path (Cat : PSX.IO.Index_File.Disc_Catalog; Parent_ID : Integer) return String is
+   begin
+      if Parent_ID < 0 then
+         return "";
+      end if;
+      for K in 0 .. Natural (Cat.Items.Length) - 1 loop
+         if Cat.Items.Element (K).ID = Parent_ID then
+            return PSX.IO.Index_File.Item_Display_Name (Cat.Items.Element (K));
+         end if;
+      end loop;
+      return "";
+   end Parent_ISO_Path;
+
    Opts          : PSX.App.Controller.Export_Options;
    Out_Path      : SU.Unbounded_String := SU.Null_Unbounded_String;
    Idx_Path      : SU.Unbounded_String := SU.Null_Unbounded_String;
-   Target_ID     : Natural := 0;
-   Has_Target_ID : Boolean := False;
+   ID_Ranges     : ID_Range_Vectors.Vector;
+   Type_Filter   : PSX.App.Catalog_Filter.File_Type_Filter := PSX.App.Catalog_Filter.Filter_All;
+   Search_Query  : SU.Unbounded_String := SU.Null_Unbounded_String;
+   Exclude_Query : SU.Unbounded_String := SU.Null_Unbounded_String;
+   Emit_JSON     : Boolean := False;
    Extract_All   : Boolean := False;
    St            : PSX.Status_Code := PSX.Ok;
 begin
@@ -145,16 +340,77 @@ begin
                Idx_Path := SU.To_Unbounded_String (CLI.Argument (I + 1));
                I := I + 2;
             elsif A = "-i" and then I < CLI.Argument_Count then
-               if not Try_Parse_Natural (CLI.Argument (I + 1), Target_ID) then
-                  TIO.Put_Line (TIO.Standard_Error, "Invalid item ID: " & CLI.Argument (I + 1));
+               if not Try_Parse_ID_Spec (CLI.Argument (I + 1), ID_Ranges) then
+                  TIO.Put_Line (TIO.Standard_Error, "Invalid item ID spec: " & CLI.Argument (I + 1));
                   CLI.Set_Exit_Status (CLI.Failure);
                   return;
                end if;
-               Has_Target_ID := True;
                I := I + 2;
+            elsif A = "--type" and then I < CLI.Argument_Count then
+               declare
+                  T : constant String := CH.To_Lower (CLI.Argument (I + 1));
+               begin
+                  if T = "all" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_All;
+                  elsif T = "video" or else T = "str" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Video_STR;
+                  elsif T = "audio" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Audio_All;
+                  elsif T = "xa" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Audio_XA;
+                  elsif T = "cdda" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Audio_CDDA;
+                  elsif T = "spu" or else T = "vag" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Audio_SPU;
+                  elsif T = "tim" or else T = "image" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_Image_TIM;
+                  elsif T = "iso" then
+                     Type_Filter := PSX.App.Catalog_Filter.Filter_ISO_File;
+                  else
+                     TIO.Put_Line (TIO.Standard_Error, "Invalid --type value: " & CLI.Argument (I + 1));
+                     CLI.Set_Exit_Status (CLI.Failure);
+                     return;
+                  end if;
+               end;
+               I := I + 2;
+            elsif A = "--search" and then I < CLI.Argument_Count then
+               Search_Query := SU.To_Unbounded_String (CLI.Argument (I + 1));
+               I := I + 2;
+            elsif A = "--exclude" and then I < CLI.Argument_Count then
+               Exclude_Query := SU.To_Unbounded_String (CLI.Argument (I + 1));
+               I := I + 2;
+            elsif A = "--json" then
+               Emit_JSON := True;
+               I := I + 1;
             elsif A = "--all" then
                Extract_All := True;
                I := I + 1;
+            elsif A = "--all-palettes" then
+               Opts.All_Palettes := True;
+               I := I + 1;
+            elsif A = "--preserve-tree" then
+               Opts.Preserve_Tree := True;
+               I := I + 1;
+            elsif A = "--skip-existing" then
+               Opts.Skip_Existing := True;
+               I := I + 1;
+            elsif A = "--alpha" and then I < CLI.Argument_Count then
+               declare
+                  V : constant String := CH.To_Lower (CLI.Argument (I + 1));
+               begin
+                  if V = "opaque" then
+                     Opts.Alpha := PSX.Image.Alpha_Opaque;
+                  elsif V = "psx" or else V = "transparent" then
+                     Opts.Alpha := PSX.Image.Alpha_PSX_Transparency;
+                  elsif V = "stp" then
+                     Opts.Alpha := PSX.Image.Alpha_STP_Only;
+                  else
+                     TIO.Put_Line (TIO.Standard_Error, "Invalid --alpha value: " & CLI.Argument (I + 1));
+                     CLI.Set_Exit_Status (CLI.Failure);
+                     return;
+                  end if;
+               end;
+               I := I + 2;
             elsif A = "--jobs" and then I < CLI.Argument_Count then
                if not Try_Parse_Natural (CLI.Argument (I + 1), Opts.Jobs) then
                   TIO.Put_Line (TIO.Standard_Error, "Invalid --jobs value: " & CLI.Argument (I + 1));
@@ -335,7 +591,8 @@ begin
                end;
                I := I + 2;
             elsif A = "-o" or else A = "-x" or else A = "-i"
-              or else A = "--jobs" or else A = "--palette"
+              or else A = "--type" or else A = "--search" or else A = "--exclude"
+              or else A = "--alpha" or else A = "--jobs" or else A = "--palette"
               or else A = "--vfmt" or else A = "--ifmt"
               or else A = "--chroma" or else A = "--sharpen-amt"
               or else A = "--scale" or else A = "--scaler"
@@ -354,20 +611,31 @@ begin
 
       if Cmd = "scan" then
          declare
-            Cat : PSX.IO.Index_File.Disc_Catalog;
+            Cat     : PSX.IO.Index_File.Disc_Catalog;
+            Visible : PSX.App.Catalog_Filter.Index_Vectors.Vector;
          begin
-            TIO.Put_Line ("Scanning disc (concurrent read-ahead): " & Arg2);
+            if not Emit_JSON then
+               TIO.Put_Line ("Scanning disc (concurrent read-ahead): " & Arg2);
+            end if;
             PSX.App.Controller.Scan_Disc (Arg2, Cat, null, null, St);
             if St /= PSX.Ok then
                TIO.Put_Line (TIO.Standard_Error, "Scan failed: " & PSX.Status_Code'Image (St));
                CLI.Set_Exit_Status (CLI.Failure);
                return;
             end if;
-            Print_Catalog_Summary (Cat);
+            PSX.App.Catalog_Filter.Filter_Catalog
+              (Cat, Type_Filter, SU.To_String (Search_Query), Visible, SU.To_String (Exclude_Query));
+            if Emit_JSON then
+               Print_Catalog_JSON (Cat, Visible);
+            else
+               Print_Catalog_Summary (Cat, Visible);
+            end if;
             if SU.Length (Out_Path) > 0 then
                PSX.IO.Index_File.Save_Index (SU.To_String (Out_Path), Cat, St);
                if St = PSX.Ok then
-                  TIO.Put_Line ("Saved index to " & SU.To_String (Out_Path));
+                  if not Emit_JSON then
+                     TIO.Put_Line ("Saved index to " & SU.To_String (Out_Path));
+                  end if;
                else
                   TIO.Put_Line (TIO.Standard_Error, "Failed to save index: " & PSX.Status_Code'Image (St));
                   CLI.Set_Exit_Status (CLI.Failure);
@@ -377,7 +645,9 @@ begin
 
       elsif Cmd = "info" then
          declare
-            Cat : PSX.IO.Index_File.Disc_Catalog;
+            Cat     : PSX.IO.Index_File.Disc_Catalog;
+            Raw_Vis : PSX.App.Catalog_Filter.Index_Vectors.Vector;
+            Visible : PSX.App.Catalog_Filter.Index_Vectors.Vector;
          begin
             PSX.IO.Index_File.Load_Index (Arg2, Cat, St);
             if St /= PSX.Ok then
@@ -385,17 +655,48 @@ begin
                CLI.Set_Exit_Status (CLI.Failure);
                return;
             end if;
-            Print_Catalog_Summary (Cat);
+            PSX.App.Catalog_Filter.Filter_Catalog
+              (Cat, Type_Filter, SU.To_String (Search_Query), Raw_Vis, SU.To_String (Exclude_Query));
+            for Idx of Raw_Vis loop
+               if Matches_ID_Ranges (Cat.Items.Element (Idx).ID, ID_Ranges) then
+                  Visible.Append (Idx);
+               end if;
+            end loop;
+            if Emit_JSON then
+               Print_Catalog_JSON (Cat, Visible);
+            else
+               Print_Catalog_Summary (Cat, Visible);
+            end if;
          end;
 
       elsif Cmd = "extract" then
          declare
-            Cat      : PSX.IO.Index_File.Disc_Catalog;
-            Out_Dir  : constant String :=
-              (if SU.Length (Out_Path) > 0 then SU.To_String (Out_Path) else "psx_extracted");
-            Ok_Cnt   : Natural := 0;
-            Fail_Cnt : Natural := 0;
+            Cat        : PSX.IO.Index_File.Disc_Catalog;
+            Pipe_Mode  : constant Boolean :=
+              SU.To_String (Out_Path) = "-";
+            Out_Dir    : constant String :=
+              (if Pipe_Mode then ""
+               elsif SU.Length (Out_Path) > 0 then SU.To_String (Out_Path)
+               else "psx_extracted");
+            Log_Out    : constant TIO.File_Access :=
+              (if Pipe_Mode then TIO.Standard_Error else TIO.Standard_Output);
+            Has_Filter : constant Boolean :=
+              Type_Filter /= PSX.App.Catalog_Filter.Filter_All
+              or else SU.Length (Search_Query) > 0
+              or else SU.Length (Exclude_Query) > 0
+              or else not ID_Ranges.Is_Empty;
+            Ok_Cnt     : Natural := 0;
+            Fail_Cnt   : Natural := 0;
          begin
+            if Pipe_Mode then
+               if Opts.Video_Fmt /= PSX.App.Controller.Video_Y4M then
+                  TIO.Put_Line (TIO.Standard_Error, "-o - stdout piping requires --vfmt y4m.");
+                  CLI.Set_Exit_Status (CLI.Failure);
+                  return;
+               end if;
+               Opts.Y4M_To_Stdout := True;
+            end if;
+
             if SU.Length (Idx_Path) > 0 then
                PSX.IO.Index_File.Load_Index (SU.To_String (Idx_Path), Cat, St);
             else
@@ -407,40 +708,137 @@ begin
                return;
             end if;
 
-            TIO.Put_Line ("Using" & Positive'Image (PSX.Concurrency.Default_Worker_Count (Opts.Jobs))
-                          & " worker task(s).");
+            if Cat.Truncated_Items > 0 then
+               TIO.Put_Line
+                 (TIO.Standard_Error,
+                  "Warning: catalog truncated (" & Trim_Nat (Cat.Truncated_Items) & " item(s) omitted).");
+            end if;
 
-            if Extract_All or else not Has_Target_ID then
+            TIO.Put_Line
+              (Log_Out.all,
+               "Using" & Positive'Image (PSX.Concurrency.Default_Worker_Count (Opts.Jobs))
+               & " worker task(s).");
+
+            if (Extract_All or else not Has_Filter) and then not Pipe_Mode then
                PSX.App.Controller.Extract_All_Media
                  (Arg2, Cat, Out_Dir, Opts, null, null, Ok_Cnt, Fail_Cnt, St);
-               TIO.Put_Line ("Extracted:" & Natural'Image (Ok_Cnt) & " ok,"
-                             & Natural'Image (Fail_Cnt) & " failed.");
+               TIO.Put_Line
+                 (Log_Out.all,
+                  "Extracted:" & Natural'Image (Ok_Cnt) & " ok,"
+                  & Natural'Image (Fail_Cnt) & " failed.");
                if St /= PSX.Ok or else Fail_Cnt > 0 then
                   TIO.Put_Line (TIO.Standard_Error, "Batch extraction status: " & PSX.Status_Code'Image (St));
                   CLI.Set_Exit_Status (CLI.Failure);
                end if;
             else
                declare
-                  Found : Boolean := False;
+                  Raw_Vis  : PSX.App.Catalog_Filter.Index_Vectors.Vector;
+                  Selected : PSX.IO.Index_File.Item_Vectors.Vector;
                begin
-                  for K in 0 .. Natural (Cat.Items.Length) - 1 loop
-                     if Cat.Items.Element (K).ID = Target_ID then
-                        PSX.App.Controller.Extract_Item
-                          (Arg2, Cat.Items.Element (K), Out_Dir, Opts, null, null, St);
-                        Found := True;
-                        exit;
-                     end if;
+                  PSX.App.Catalog_Filter.Filter_Catalog
+                    (Cat, Type_Filter, SU.To_String (Search_Query), Raw_Vis, SU.To_String (Exclude_Query));
+                  for Idx of Raw_Vis loop
+                     declare
+                        It : constant PSX.Index.Disc_Item := Cat.Items.Element (Idx);
+                     begin
+                        if Matches_ID_Ranges (It.ID, ID_Ranges) then
+                           Selected.Append (It);
+                        end if;
+                     end;
                   end loop;
-                  if not Found then
-                     TIO.Put_Line (TIO.Standard_Error, "Item ID not found:" & Natural'Image (Target_ID));
+
+                  if Selected.Is_Empty then
+                     TIO.Put_Line (TIO.Standard_Error, "No matching items found.");
                      CLI.Set_Exit_Status (CLI.Failure);
                      return;
                   end if;
-                  if St = PSX.Ok then
-                     TIO.Put_Line ("Extracted item" & Natural'Image (Target_ID) & " to " & Out_Dir);
+
+                  if Pipe_Mode then
+                     if Natural (Selected.Length) /= 1
+                       or else Selected.First_Element.Kind /= PSX.Index.Kind_Video_STR
+                     then
+                        TIO.Put_Line
+                          (TIO.Standard_Error,
+                           "-o - requires exactly 1 matching video (STR) item.");
+                        CLI.Set_Exit_Status (CLI.Failure);
+                        return;
+                     end if;
+                     PSX.App.Controller.Extract_Item
+                       (Arg2, Selected.First_Element, "", Opts, null, null, St);
+                     if St /= PSX.Ok then
+                        TIO.Put_Line (TIO.Standard_Error, "Y4M pipe error: " & PSX.Status_Code'Image (St));
+                        CLI.Set_Exit_Status (CLI.Failure);
+                     end if;
+                  elsif Natural (Selected.Length) = 1 then
+                     declare
+                        It : constant PSX.Index.Disc_Item := Selected.First_Element;
+                     begin
+                        PSX.App.Controller.Extract_Item
+                          (Arg2, It, Out_Dir, Opts, null, null, St,
+                           Parent_Path => Parent_ISO_Path (Cat, It.Parent_ID));
+                        if St = PSX.Ok then
+                           TIO.Put_Line
+                             (Log_Out.all,
+                              "Extracted item " & Trim_Nat (It.ID) & " to " & Out_Dir);
+                        else
+                           TIO.Put_Line (TIO.Standard_Error, "Extraction error: " & PSX.Status_Code'Image (St));
+                           CLI.Set_Exit_Status (CLI.Failure);
+                        end if;
+                     end;
                   else
-                     TIO.Put_Line (TIO.Standard_Error, "Extraction error: " & PSX.Status_Code'Image (St));
-                     CLI.Set_Exit_Status (CLI.Failure);
+                     declare
+                        Sub_Cat : PSX.IO.Index_File.Disc_Catalog;
+                        M_Ok    : Natural := 0;
+                        M_Fail  : Natural := 0;
+                        Sub_St  : PSX.Status_Code := PSX.Ok;
+                     begin
+                        Sub_Cat.Disc_Path := Cat.Disc_Path;
+                        --  Include ISO parents when Preserve_Tree is active so Extract_All_Media resolves them
+                        if Opts.Preserve_Tree then
+                           for It of Cat.Items loop
+                              if It.Kind = PSX.Index.Kind_ISO_File then
+                                 Sub_Cat.Items.Append (It);
+                              end if;
+                           end loop;
+                        end if;
+                        for It of Selected loop
+                           if It.Kind /= PSX.Index.Kind_ISO_File then
+                              Sub_Cat.Items.Append (It);
+                           end if;
+                        end loop;
+
+                        PSX.App.Controller.Extract_All_Media
+                          (Arg2, Sub_Cat, Out_Dir, Opts, null, null, M_Ok, M_Fail, Sub_St);
+                        Ok_Cnt   := M_Ok;
+                        Fail_Cnt := M_Fail;
+                        St       := Sub_St;
+
+                        for It of Selected loop
+                           if It.Kind = PSX.Index.Kind_ISO_File then
+                              PSX.App.Controller.Extract_Item
+                                (Arg2, It, Out_Dir, Opts, null, null, Sub_St);
+                              if Sub_St = PSX.Ok then
+                                 Ok_Cnt := Ok_Cnt + 1;
+                              else
+                                 Fail_Cnt := Fail_Cnt + 1;
+                                 if St = PSX.Ok then
+                                    St := Sub_St;
+                                 end if;
+                              end if;
+                           end if;
+                        end loop;
+
+                        TIO.Put_Line
+                          (Log_Out.all,
+                           "Extracted:" & Natural'Image (Ok_Cnt) & " ok,"
+                           & Natural'Image (Fail_Cnt) & " failed.");
+                        if St /= PSX.Ok or else Fail_Cnt > 0 then
+                           TIO.Put_Line
+                             (TIO.Standard_Error,
+                              "Batch extraction status: " & PSX.Status_Code'Image (St));
+                           CLI.Set_Exit_Status (CLI.Failure);
+                        end if;
+                     end;
                   end if;
                end;
             end if;

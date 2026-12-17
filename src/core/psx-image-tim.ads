@@ -65,12 +65,17 @@ is
                       Status => (Data, Start_Offset)),
           Pre     => Data'First = 0
                      and then Start_Offset <= Data'Length,
-          Post    => (if Status = Ok then Info.Total_Size <= 2_097_152);
+          Post    => (if Status = Ok then
+                    Info.Total_Size <= 2_097_152
+                    and then Info.CLUT_Height <= 512);
 
    --  Number of selectable palettes in Info (1 for direct color or single CLUT).
    function Palette_Count (Info : TIM_Info) return Positive
      with Global  => null,
-          Depends => (Palette_Count'Result => Info);
+          Depends => (Palette_Count'Result => Info),
+          Post    => Palette_Count'Result =
+                       (if Info.Has_CLUT and then Info.CLUT_Height > 0
+                        then Info.CLUT_Height else 1);
 
    function Palette_Count (Info : TIM_Info) return Positive is
      (if Info.Has_CLUT and then Info.CLUT_Height > 0 then Info.CLUT_Height else 1);

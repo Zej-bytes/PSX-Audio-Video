@@ -31,7 +31,8 @@ is
         when Scale_3x => 3,
         when Scale_4x => 4)
      with Global  => null,
-          Depends => (Scale_Multiplier'Result => S);
+          Depends => (Scale_Multiplier'Result => S),
+          Post    => Scale_Multiplier'Result in 1 .. 4;
 
    function Is_Spatial_Enabled (Opts : Video_Enhance_Options) return Boolean is
      (Opts.Deblock
@@ -48,21 +49,24 @@ is
      (Is_Spatial_Enabled (Opts)
       or else Opts.Temporal_Denoise)
      with Global  => null,
-          Depends => (Is_Enabled'Result => Opts);
+          Depends => (Is_Enabled'Result => Opts),
+          Post    => (if Is_Spatial_Enabled (Opts) then Is_Enabled'Result);
 
    function Output_Width
      (W     : Video_Width;
       Scale : Scale_Factor) return PSX.Image.Image_Dim is
      (PSX.Image.Image_Dim (W * Scale_Multiplier (Scale)))
      with Global  => null,
-          Depends => (Output_Width'Result => (W, Scale));
+          Depends => (Output_Width'Result => (W, Scale)),
+          Post    => Output_Width'Result = W * Scale_Multiplier (Scale);
 
    function Output_Height
      (H     : Video_Height;
       Scale : Scale_Factor) return PSX.Image.Image_Dim is
      (PSX.Image.Image_Dim (H * Scale_Multiplier (Scale)))
      with Global  => null,
-          Depends => (Output_Height'Result => (H, Scale));
+          Depends => (Output_Height'Result => (H, Scale)),
+          Post    => Output_Height'Result = H * Scale_Multiplier (Scale);
 
    --  Output dimensions accounting for both integer Scale and optional 4:3 CRT
    --  aspect-ratio correction (always stretches the shorter axis up to even 4:3,
@@ -280,6 +284,9 @@ is
                                      * Output_Height (Src_W, Src_H, Opts) * 3)
                     and then Dst_RGB'Length >=
                                Output_Width (Src_W, Src_H, Opts)
-                               * Output_Height (Src_W, Src_H, Opts) * 3;
+                               * Output_Height (Src_W, Src_H, Opts) * 3,
+          Post   => (if not Is_Spatial_Enabled (Opts) then
+                       (for all I in 0 .. Src_W * Src_H * 3 - 1 =>
+                          Dst_RGB (I) = Src_RGB (I)));
 
 end PSX.Video.Enhance;

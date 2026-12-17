@@ -1,4 +1,7 @@
+with Ada.Directories;
+with Ada.IO_Exceptions;
 with Ada.Text_IO;
+with PSX.IO.Diag;
 with Ada.Strings;
 with Ada.Strings.Fixed;
 with PSX.Audio;
@@ -29,7 +32,7 @@ package body PSX.IO.Index_File is
       if Item.Name_Len = 0 then
          return "ITEM";
       else
-         return Item.Name (1 .. Natural'Min (Item.Name_Len, PSX.Index.Max_Item_Name));
+         return Item.Name (1 .. Item.Name_Len);
       end if;
    end Item_Display_Name;
 
@@ -46,6 +49,10 @@ package body PSX.IO.Index_File is
       Ada.Text_IO.Put_Line (F, "VOL|" & Sanitize_Field (To_String (Catalog.Volume_ID)));
       Ada.Text_IO.Put_Line (F, "FMT|" & PSX.CD.Sector_Format'Image (Catalog.Sector_Fmt));
       Ada.Text_IO.Put_Line (F, "SECTORS|" & SF.Trim (Sector_Count'Image (Catalog.Total_Sectors), Ada.Strings.Both));
+      if Catalog.Truncated_Items > 0 then
+         Ada.Text_IO.Put_Line
+           (F, "TRUNCATED|" & SF.Trim (Natural'Image (Catalog.Truncated_Items), Ada.Strings.Both));
+      end if;
 
       for I in 0 .. Natural (Catalog.Items.Length) - 1 loop
          declare
@@ -81,11 +88,11 @@ package body PSX.IO.Index_File is
       Ada.Text_IO.Close (F);
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          if Ada.Text_IO.Is_Open (F) then
             Ada.Text_IO.Close (F);
          end if;
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Index_File.Save_Index");
    end Save_Index;
 
    use type PSX.Index.Item_Kind;
@@ -98,6 +105,12 @@ package body PSX.IO.Index_File is
         or else not It.Parent_ID'Valid
         or else not It.Sample_Rate'Valid
         or else not It.Channels'Valid
+        or else not It.Name_Len'Valid
+        or else not It.Width'Valid
+        or else not It.Height'Valid
+        or else not It.Bits_Per_Sample'Valid
+        or else not It.TIM_Offset'Valid
+        or else not It.TIM_Palettes'Valid
       then
          return False;
       end if;
@@ -106,19 +119,15 @@ package body PSX.IO.Index_File is
       end if;
       case It.Kind is
          when PSX.Index.Kind_Image_TIM =>
-            return It.Width in 1 .. 4096
-              and then It.Height in 1 .. 4096
-              and then It.TIM_Offset < PSX.CD.Max_Sector_Size
-              and then It.TIM_Palettes <= 4096
+            return It.Width >= 1
+              and then It.Height >= 1
               and then It.Byte_Size <= 16 * 1024 * 1024;
          when PSX.Index.Kind_Video_STR =>
             return It.Width in 16 .. PSX.Video.Max_Video_Width
               and then It.Height in 16 .. PSX.Video.Max_Video_Height
               and then It.FPS_Num <= 240;
-         when PSX.Index.Kind_Audio_XA
-            | PSX.Index.Kind_Audio_CDDA
-            | PSX.Index.Kind_Audio_SPU =>
-            return It.Bits_Per_Sample in 4 | 8 | 16;
+         when PSX.Index.Kind_Audio_SPU =>
+            return It.Byte_Size <= 16 * 1024 * 1024 + 48;
          when others =>
             return True;
       end case;
@@ -155,10 +164,11 @@ package body PSX.IO.Index_File is
    is
       F : Ada.Text_IO.File_Type;
    begin
-      Catalog.Disc_Path     := Null_Unbounded_String;
-      Catalog.Volume_ID     := Null_Unbounded_String;
-      Catalog.Sector_Fmt    := PSX.CD.Fmt_Raw_2352;
-      Catalog.Total_Sectors := 0;
+      Catalog.Disc_Path       := Null_Unbounded_String;
+      Catalog.Volume_ID       := Null_Unbounded_String;
+      Catalog.Sector_Fmt      := PSX.CD.Fmt_Raw_2352;
+      Catalog.Total_Sectors   := 0;
+      Catalog.Truncated_Items := 0;
       Catalog.Items.Clear;
 
       Ada.Text_IO.Open (F, Ada.Text_IO.In_File, Path);
@@ -193,6 +203,8 @@ package body PSX.IO.Index_File is
                   Catalog.Sector_Fmt := PSX.CD.Sector_Format'Value (Next_Field (Line, Pos));
                elsif Tag = "SECTORS" then
                   Catalog.Total_Sectors := Sector_Count'Value (Next_Field (Line, Pos));
+               elsif Tag = "TRUNCATED" then
+                  Catalog.Truncated_Items := Natural'Value (Next_Field (Line, Pos));
                elsif Tag = "ITEM" then
                   declare
                      It       : PSX.Index.Disc_Item := (others => <>);
@@ -215,18 +227,27 @@ package body PSX.IO.Index_File is
                      It.End_Sector      := Sector_Index'Value (Next_Field (Line, Pos));
                      It.Byte_Size       := U64'Value (Next_Field (Line, Pos));
                      It.Variant         := PSX.Video.Variants.Video_Variant'Value (Next_Field (Line, Pos));
-                     It.Width           := Natural'Value (Next_Field (Line, Pos));
-                     It.Height          := Natural'Value (Next_Field (Line, Pos));
+                     It.Width           := PSX.Index.Item_Dim'Value (Next_Field (Line, Pos));
+                     It.Height          := PSX.Index.Item_Dim'Value (Next_Field (Line, Pos));
                      It.Frame_Count     := Natural'Value (Next_Field (Line, Pos));
                      It.FPS_Num         := Positive'Value (Next_Field (Line, Pos));
                      It.Sample_Rate     := PSX.Audio.Sample_Rate_Hz'Value (Next_Field (Line, Pos));
                      It.Channels        := PSX.Audio.Channel_Count'Value (Next_Field (Line, Pos));
-                     It.Bits_Per_Sample := Positive'Value (Next_Field (Line, Pos));
+                     declare
+                        Raw_Bits : constant Positive := Positive'Value (Next_Field (Line, Pos));
+                     begin
+                        if Raw_Bits not in 4 | 8 | 16 then
+                           Ada.Text_IO.Close (F);
+                           Status := Invalid_Format;
+                           return;
+                        end if;
+                        It.Bits_Per_Sample := Raw_Bits;
+                     end;
                      It.XA_File_Number  := U8'Value (Next_Field (Line, Pos));
                      It.XA_Channel      := U8'Value (Next_Field (Line, Pos));
-                     It.TIM_Offset      := Natural'Value (Next_Field (Line, Pos));
+                     It.TIM_Offset      := PSX.Index.Sector_Byte_Off'Value (Next_Field (Line, Pos));
                      It.TIM_BPP         := PSX.Image.TIM.TIM_BPP'Value (Next_Field (Line, Pos));
-                     It.TIM_Palettes    := Positive'Value (Next_Field (Line, Pos));
+                     It.TIM_Palettes    := PSX.Index.TIM_Palette_Cnt'Value (Next_Field (Line, Pos));
                      declare
                         Trk_Str : constant String := Next_Field (Line, Pos);
                      begin
@@ -256,13 +277,53 @@ package body PSX.IO.Index_File is
       end loop;
 
       Ada.Text_IO.Close (F);
+
+      --  Portable .idx fallback: if the stored Disc_Path moved, look for the same
+      --  disc filename next to the .idx file.
+      if Length (Catalog.Disc_Path) > 0 then
+         declare
+            Orig : constant String := To_String (Catalog.Disc_Path);
+         begin
+            if not Ada.Directories.Exists (Orig) then
+               declare
+                  Last_Sep : Natural := 0;
+               begin
+                  for K in Orig'Range loop
+                     if Orig (K) = '\' or else Orig (K) = '/' then
+                        Last_Sep := K;
+                     end if;
+                  end loop;
+                  declare
+                     Base_Name : constant String :=
+                       (if Last_Sep >= Orig'First and then Last_Sep < Orig'Last
+                        then Orig (Last_Sep + 1 .. Orig'Last)
+                        else Orig);
+                     Idx_Dir   : constant String := Ada.Directories.Containing_Directory (Path);
+                     Sibling   : constant String :=
+                       (if Idx_Dir'Length > 0 then Ada.Directories.Compose (Idx_Dir, Base_Name)
+                        else Base_Name);
+                  begin
+                     if Base_Name'Length > 0 and then Ada.Directories.Exists (Sibling) then
+                        Catalog.Disc_Path := To_Unbounded_String (Sibling);
+                     end if;
+                  end;
+               exception
+                  when Ada.IO_Exceptions.Name_Error
+                     | Ada.IO_Exceptions.Use_Error =>
+                     --  rationale: best-effort sibling disc lookup; preserve original Disc_Path on path error
+                     Catalog.Disc_Path := To_Unbounded_String (Orig);
+               end;
+            end if;
+         end;
+      end if;
+
       Status := Ok;
    exception
-      when others =>
+      when E : others =>
          if Ada.Text_IO.Is_Open (F) then
             Ada.Text_IO.Close (F);
          end if;
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "Index_File.Load_Index");
    end Load_Index;
 
 end PSX.IO.Index_File;

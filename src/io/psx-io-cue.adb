@@ -3,6 +3,8 @@ with Ada.Strings;
 with Ada.Strings.Fixed;
 with Ada.Characters.Handling;
 with Ada.Directories;
+with Ada.IO_Exceptions;
+with PSX.IO.Diag;
 
 package body PSX.IO.CUE is
 
@@ -55,9 +57,10 @@ package body PSX.IO.CUE is
                return Candidate;
             end if;
          exception
-            when others =>
+            when Ada.IO_Exceptions.Name_Error
+               | Ada.IO_Exceptions.Use_Error =>
                --  rationale: Rel may already be an absolute path; fall back to Rel directly
-               null;
+               return Rel;
          end;
       end if;
       return Rel;
@@ -247,11 +250,11 @@ package body PSX.IO.CUE is
          Status := Ok;
       end if;
    exception
-      when others =>
+      when E : others =>
          if Ada.Text_IO.Is_Open (F) then
             Ada.Text_IO.Close (F);
          end if;
-         Status := IO_Error;
+         Status := PSX.IO.Diag.Classify_Boundary_Exception (E, "CUE.Parse_File");
    end Parse_File;
 
 end PSX.IO.CUE;

@@ -1,6 +1,7 @@
 generic
    type Element_Type is private;
-   Window_Size : Positive := 32;
+   Null_Element : Element_Type;
+   Window_Size  : Positive := 32;
 package PSX.Concurrency.Reorder is
 
    subtype Slot_Index is Natural range 0 .. Window_Size - 1;

@@ -8,6 +8,7 @@ with Test_Phase3;
 with Test_Phase4;
 with Test_Phase5;
 with Test_Phase6;
+with Test_Phase7;
 
 procedure Test_Suite is
    use type AUnit.Status;
@@ -22,6 +23,7 @@ procedure Test_Suite is
       Result.Add_Test (Test_Phase4.Suite);
       Result.Add_Test (Test_Phase5.Suite);
       Result.Add_Test (Test_Phase6.Suite);
+      Result.Add_Test (Test_Phase7.Suite);
       return Result;
    end All_Suites;
 

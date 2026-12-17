@@ -6,12 +6,21 @@ project PSX_Core is
    for Library_Dir use "lib/core";
    for Library_Kind use "static";
 
+   type Core_Checks_Type is ("off", "on");
+   Core_Checks : Core_Checks_Type := External ("PSX_CORE_RESTRICT", "off");
+   Core_Adc    := "gnat.adc";
+   case Core_Checks is
+      when "on"  => Core_Adc := "gnat_core.adc";
+      when "off" => Core_Adc := "gnat.adc";
+   end case;
+
    package Compiler is
-      for Local_Configuration_Pragmas use Project'Project_Dir & "gnat.adc";
+      for Local_Configuration_Pragmas use Project'Project_Dir & Core_Adc;
       for Default_Switches ("Ada") use
         ("-gnat12",
          "-gnatwa",
          "-gnatwe",
+         "-gnatVa",
          "-O2",
          "-gnata");
    end Compiler;
@@ -22,7 +31,8 @@ project PSX_Core is
          "--timeout=30",
          "--no-loop-unrolling",
          "--report=statistics",
-         "--warnings=error");
+         "--warnings=error",
+         "--checks-as-errors=on");
    end Prove;
 
 end PSX_Core;

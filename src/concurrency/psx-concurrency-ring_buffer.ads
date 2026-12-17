@@ -1,6 +1,7 @@
 generic
    type Element_Type is private;
-   Capacity : Positive := 16;
+   Null_Element : Element_Type;
+   Capacity     : Positive := 16;
 package PSX.Concurrency.Ring_Buffer is
 
    subtype Slot_Index is Natural range 0 .. Capacity - 1;

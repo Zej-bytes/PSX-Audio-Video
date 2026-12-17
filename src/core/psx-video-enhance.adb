@@ -1372,6 +1372,8 @@ is
       if not Is_Spatial_Enabled (Opts) then
          Dst_RGB := (others => 0);
          for I in 0 .. Nat_Bytes - 1 loop
+            pragma Loop_Invariant
+              (for all K in 0 .. I - 1 => Dst_RGB (K) = Src_RGB (K));
             Dst_RGB (I) := Src_RGB (I);
          end loop;
          return;

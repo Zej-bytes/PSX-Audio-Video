@@ -2,6 +2,7 @@ with Interfaces.C;
 with System;
 with System.Storage_Elements;
 with Ada.Directories;
+with Ada.IO_Exceptions;
 with Ada.Unchecked_Conversion;
 with PSX.IO.Files;
 with Win32_Bindings; use Win32_Bindings;
@@ -17,6 +18,7 @@ package body PSX.GUI.GIF is
    Max_Prop_Bytes             : constant := 65_536;
 
    Resource_ID_Extracting_GIF : constant Interfaces.Unsigned_64 := 1000;
+   Resource_ID_Idle_Artwork   : constant Interfaces.Unsigned_64 := 1001;
    Default_Delay_Ms           : constant Interfaces.Unsigned_32 := 100;
    Max_Tracked_Frames         : constant := 512;
 
@@ -31,6 +33,8 @@ package body PSX.GUI.GIF is
 
    Gdiplus_Started : Boolean     := False;
    Gdiplus_Token   : aliased Interfaces.Unsigned_64 := 0;
+
+   --  Extracting GIF state
    Backing_Stream  : aliased IStream := Null_Handle;
    Gif_Image       : aliased GpImage := Null_Handle;
    Gif_Width       : Natural     := 0;
@@ -39,6 +43,13 @@ package body PSX.GUI.GIF is
    Current_Frame   : Natural     := 0;
    Frame_Delays_Ms : Delay_Array := (others => Default_Delay_Ms);
    Bg_Brush        : HBRUSH      := Null_Handle;
+
+   --  Idle preview artwork state (Ada_PSX.jpg)
+   Idle_Stream     : aliased IStream := Null_Handle;
+   Idle_Image      : aliased GpImage := Null_Handle;
+   Idle_Width      : Natural     := 0;
+   Idle_Height     : Natural     := 0;
+   Idle_Bg_Brush   : HBRUSH      := Null_Handle;
 
    procedure Discard (X : C.int) is
       pragma Unreferenced (X);
@@ -85,19 +96,29 @@ package body PSX.GUI.GIF is
       end if;
    end Release_COM_Stream;
 
-   procedure Load_From_Memory (Src_Addr : System.Address; Byte_Len : Natural) is
+   procedure Load_Stream_Image
+     (Src_Addr : System.Address;
+      Byte_Len : Natural;
+      Stream   : in out IStream;
+      Img      : in out GpImage;
+      Img_W    : out Natural;
+      Img_H    : out Natural;
+      Brush    : in out HBRUSH)
+   is
       H_Mem    : HGLOBAL;
       Dst_Addr : System.Address;
       HR       : HRESULT;
       G_St     : GpStatus;
       W_Raw    : aliased UINT := 0;
       H_Raw    : aliased UINT := 0;
-      F_Cnt    : aliased UINT := 0;
-      Prop_Sz  : aliased UINT := 0;
       ARGB     : aliased Interfaces.Unsigned_32 := 16#FF07_0B14#;
       R, G, B  : Interfaces.Unsigned_32;
       Bg_Color : COLORREF;
+      Loc_Strm : aliased IStream := Null_Handle;
+      Loc_Img  : aliased GpImage := Null_Handle;
    begin
+      Img_W := 0;
+      Img_H := 0;
       if Src_Addr = System.Null_Address or else Byte_Len = 0 then
          return;
       end if;
@@ -127,24 +148,56 @@ package body PSX.GUI.GIF is
       Discard (GlobalUnlock (H_Mem));
 
       --  Delete_On_Close => 1 lets IStream::Release free H_Mem automatically
-      HR := CreateStreamOnHGlobal (H_Mem, 1, Backing_Stream'Access);
-      if HR /= 0 or else Backing_Stream = Null_Handle then
+      HR := CreateStreamOnHGlobal (H_Mem, 1, Loc_Strm'Access);
+      if HR /= 0 or else Loc_Strm = Null_Handle then
          Discard (GlobalFree (H_Mem));
-         Backing_Stream := Null_Handle;
          return;
       end if;
 
-      G_St := GdipLoadImageFromStream (Backing_Stream, Gif_Image'Access);
-      if G_St /= 0 or else Gif_Image = Null_Handle then
-         Release_COM_Stream (Backing_Stream);
-         Gif_Image := Null_Handle;
+      G_St := GdipLoadImageFromStream (Loc_Strm, Loc_Img'Access);
+      if G_St /= 0 or else Loc_Img = Null_Handle then
+         Release_COM_Stream (Loc_Strm);
          return;
       end if;
 
-      Discard (GdipGetImageWidth (Gif_Image, W_Raw'Access));
-      Discard (GdipGetImageHeight (Gif_Image, H_Raw'Access));
-      Gif_Width  := Natural (W_Raw);
-      Gif_Height := Natural (H_Raw);
+      Discard (GdipGetImageWidth (Loc_Img, W_Raw'Access));
+      Discard (GdipGetImageHeight (Loc_Img, H_Raw'Access));
+      if W_Raw = 0 or else H_Raw = 0 then
+         Discard (GdipDisposeImage (Loc_Img));
+         Release_COM_Stream (Loc_Strm);
+         return;
+      end if;
+
+      Stream := Loc_Strm;
+      Img    := Loc_Img;
+      Img_W  := Natural (W_Raw);
+      Img_H  := Natural (H_Raw);
+
+      if GdipBitmapGetPixel (Img, 0, 0, ARGB'Access) = 0 then
+         R := Interfaces.Shift_Right (ARGB, 16) and 16#FF#;
+         G := Interfaces.Shift_Right (ARGB, 8) and 16#FF#;
+         B := ARGB and 16#FF#;
+         Bg_Color := R or Interfaces.Shift_Left (G, 8) or Interfaces.Shift_Left (B, 16);
+      else
+         Bg_Color := 16#0014_0B07#; -- fallback midnight navy matching art
+      end if;
+
+      if Brush /= Null_Handle then
+         Discard (DeleteObject (Brush));
+      end if;
+      Brush := CreateSolidBrush (Bg_Color);
+   end Load_Stream_Image;
+
+   procedure Load_Gif_From_Memory (Src_Addr : System.Address; Byte_Len : Natural) is
+      G_St    : GpStatus;
+      F_Cnt   : aliased UINT := 0;
+      Prop_Sz : aliased UINT := 0;
+   begin
+      Load_Stream_Image
+        (Src_Addr, Byte_Len, Backing_Stream, Gif_Image, Gif_Width, Gif_Height, Bg_Brush);
+      if Gif_Image = Null_Handle then
+         return;
+      end if;
 
       G_St := GdipImageGetFrameCount (Gif_Image, Frame_Dim_Time'Access, F_Cnt'Access);
       if G_St = 0 and then F_Cnt >= 1 then
@@ -215,23 +268,15 @@ package body PSX.GUI.GIF is
          end;
       end if;
 
-      --  Select frame 0 and sample top-left pixel (0, 0) for matching dark letterbox brush
       Current_Frame := 0;
       Discard (GdipImageSelectActiveFrame (Gif_Image, Frame_Dim_Time'Access, 0));
-      if GdipBitmapGetPixel (Gif_Image, 0, 0, ARGB'Access) = 0 then
-         R := Interfaces.Shift_Right (ARGB, 16) and 16#FF#;
-         G := Interfaces.Shift_Right (ARGB, 8) and 16#FF#;
-         B := ARGB and 16#FF#;
-         Bg_Color := R or Interfaces.Shift_Left (G, 8) or Interfaces.Shift_Left (B, 16);
-      else
-         Bg_Color := 16#0014_0B07#; -- fallback midnight navy matching art
-      end if;
+   end Load_Gif_From_Memory;
 
-      if Bg_Brush /= Null_Handle then
-         Discard (DeleteObject (Bg_Brush));
-      end if;
-      Bg_Brush := CreateSolidBrush (Bg_Color);
-   end Load_From_Memory;
+   procedure Load_Idle_From_Memory (Src_Addr : System.Address; Byte_Len : Natural) is
+   begin
+      Load_Stream_Image
+        (Src_Addr, Byte_Len, Idle_Stream, Idle_Image, Idle_Width, Idle_Height, Idle_Bg_Brush);
+   end Load_Idle_From_Memory;
 
    function Exe_Directory return String is
       Buf : aliased Win_WCHAR_Array (0 .. 4095) := (others => WCHAR_Nul);
@@ -254,7 +299,7 @@ package body PSX.GUI.GIF is
       end;
    end Exe_Directory;
 
-   function Try_Load_File (Path : String) return Boolean is
+   function Try_Load_File (Path : String; Is_Idle : Boolean) return Boolean is
       Data : PSX.IO.Files.Byte_Array_Access := null;
       St   : Status_Code;
    begin
@@ -263,13 +308,89 @@ package body PSX.GUI.GIF is
       end if;
       PSX.IO.Files.Read_Entire_File (Path, Data, St);
       if St = Ok and then Data /= null and then Data'Length > 0 then
-         Load_From_Memory (Data (Data'First)'Address, Data'Length);
+         if Is_Idle then
+            Load_Idle_From_Memory (Data (Data'First)'Address, Data'Length);
+         else
+            Load_Gif_From_Memory (Data (Data'First)'Address, Data'Length);
+         end if;
          PSX.IO.Files.Free_Bytes (Data);
-         return Gif_Image /= Null_Handle;
+         return (if Is_Idle then Idle_Image /= Null_Handle else Gif_Image /= Null_Handle);
       end if;
       PSX.IO.Files.Free_Bytes (Data);
       return False;
    end Try_Load_File;
+
+   procedure Load_Asset_Or_Resource
+     (Inst        : HINSTANCE;
+      File_Name   : String;
+      Resource_ID : Interfaces.Unsigned_64;
+      Is_Idle     : Boolean)
+   is
+      Dir : constant String := Exe_Directory;
+   begin
+      --  1. Check optional external overrides relative to psxdec_gui.exe:
+      --     <exe_dir>\assets\<File_Name> and <exe_dir>\..\assets\<File_Name>
+      if Dir'Length > 0 then
+         if Try_Load_File
+           (Ada.Directories.Compose (Ada.Directories.Compose (Dir, "assets"), File_Name),
+            Is_Idle)
+         then
+            return;
+         end if;
+         declare
+            Loaded_Par : Boolean := False;
+         begin
+            begin
+               declare
+                  P_Dir : constant String := Ada.Directories.Containing_Directory (Dir);
+               begin
+                  if P_Dir'Length > 0 then
+                     Loaded_Par := Try_Load_File
+                       (Ada.Directories.Compose
+                          (Ada.Directories.Compose (P_Dir, "assets"), File_Name),
+                        Is_Idle);
+                  end if;
+               end;
+            exception
+               when Ada.IO_Exceptions.Name_Error
+                  | Ada.IO_Exceptions.Use_Error =>
+                  --  rationale: exe at filesystem root has no parent directory; fall through to CWD/RCDATA
+                  Loaded_Par := False;
+            end;
+            if Loaded_Par then
+               return;
+            end if;
+         end;
+      end if;
+
+      --  2. Check optional override in current working directory: assets\<File_Name>
+      if Try_Load_File ("assets\" & File_Name, Is_Idle) then
+         return;
+      end if;
+
+      --  3. Fall back to embedded Win32 RCDATA resource compiled into psxdec_gui.exe
+      declare
+         Res_H : constant HRSRC := FindResourceW (Inst, Resource_ID, RT_RCDATA);
+         Mem_H : HGLOBAL;
+         Ptr   : System.Address;
+         Sz    : DWORD;
+      begin
+         if Res_H /= Null_Handle then
+            Sz    := SizeofResource (Inst, Res_H);
+            Mem_H := LoadResource (Inst, Res_H);
+            if Mem_H /= Null_Handle and then Sz > 0 then
+               Ptr := LockResource (Mem_H);
+               if Ptr /= System.Null_Address then
+                  if Is_Idle then
+                     Load_Idle_From_Memory (Ptr, Natural (Sz));
+                  else
+                     Load_Gif_From_Memory (Ptr, Natural (Sz));
+                  end if;
+               end if;
+            end if;
+         end if;
+      end;
+   end Load_Asset_Or_Resource;
 
    procedure Initialize is
       Input : aliased GdiplusStartupInput;
@@ -284,62 +405,15 @@ package body PSX.GUI.GIF is
       end if;
       Gdiplus_Started := True;
 
-      --  1. Check optional external overrides relative to psxdec_gui.exe:
-      --     <exe_dir>\assets\extracting.gif and <exe_dir>\..\assets\extracting.gif
-      declare
-         Dir : constant String := Exe_Directory;
-      begin
-         if Dir'Length > 0 then
-            if Try_Load_File
-              (Ada.Directories.Compose (Ada.Directories.Compose (Dir, "assets"), "extracting.gif"))
-            then
-               return;
-            end if;
-            declare
-               Parent_Dir : constant String := Ada.Directories.Containing_Directory (Dir);
-            begin
-               if Parent_Dir'Length > 0
-                 and then Try_Load_File
-                   (Ada.Directories.Compose
-                      (Ada.Directories.Compose (Parent_Dir, "assets"), "extracting.gif"))
-               then
-                  return;
-               end if;
-            exception
-               when others =>
-                  --  rationale: exe at filesystem root has no parent directory; fall through to CWD/RCDATA
-                  null;
-            end;
-         end if;
-      end;
-
-      --  2. Check optional override in current working directory: assets\extracting.gif
-      if Try_Load_File ("assets\extracting.gif") then
-         return;
-      end if;
-
-      --  3. Fall back to embedded Win32 RCDATA resource (ID 1000) compiled into psxdec_gui.exe
-      declare
-         Res_H : constant HRSRC := FindResourceW (Inst, Resource_ID_Extracting_GIF, RT_RCDATA);
-         Mem_H : HGLOBAL;
-         Ptr   : System.Address;
-         Sz    : DWORD;
-      begin
-         if Res_H /= Null_Handle then
-            Sz    := SizeofResource (Inst, Res_H);
-            Mem_H := LoadResource (Inst, Res_H);
-            if Mem_H /= Null_Handle and then Sz > 0 then
-               Ptr := LockResource (Mem_H);
-               if Ptr /= System.Null_Address then
-                  Load_From_Memory (Ptr, Natural (Sz));
-               end if;
-            end if;
-         end if;
-      end;
+      Load_Asset_Or_Resource (Inst, "extracting.gif", Resource_ID_Extracting_GIF, Is_Idle => False);
+      Load_Asset_Or_Resource (Inst, "Ada_PSX.jpg", Resource_ID_Idle_Artwork, Is_Idle => True);
    end Initialize;
 
    function Is_Loaded return Boolean is
      (Gif_Image /= Null_Handle and then Gif_Width > 0 and then Gif_Height > 0);
+
+   function Is_Idle_Loaded return Boolean is
+     (Idle_Image /= Null_Handle and then Idle_Width > 0 and then Idle_Height > 0);
 
    procedure Reset_To_First_Frame is
    begin
@@ -370,7 +444,14 @@ package body PSX.GUI.GIF is
       Next_Delay_Ms := Current_Delay_Ms;
    end Advance_Frame;
 
-   procedure Paint_Centered (DC : HDC; Target : RECT) is
+   procedure Paint_Image_Centered
+     (DC     : HDC;
+      Target : RECT;
+      Img    : GpImage;
+      Img_W  : Natural;
+      Img_H  : Natural;
+      Brush  : HBRUSH)
+   is
       Pane_W  : constant C.int := C.int'Max (1, C.int (Target.Right - Target.Left));
       Pane_H  : constant C.int := C.int'Max (1, C.int (Target.Bottom - Target.Top));
       Mem_DC  : HDC;
@@ -383,21 +464,21 @@ package body PSX.GUI.GIF is
       Draw_X  : C.int;
       Draw_Y  : C.int;
    begin
-      if not Is_Loaded then
+      if Img = Null_Handle or else Img_W = 0 or else Img_H = 0 then
          return;
       end if;
 
       --  Aspect-ratio fit inside Pane_W x Pane_H
       Draw_W := Pane_W;
-      Draw_H := (Pane_W * C.int (Gif_Height)) / C.int (Gif_Width);
+      Draw_H := (Pane_W * C.int (Img_H)) / C.int (Img_W);
       if Draw_H > Pane_H then
          Draw_H := Pane_H;
-         Draw_W := (Pane_H * C.int (Gif_Width)) / C.int (Gif_Height);
+         Draw_W := (Pane_H * C.int (Img_W)) / C.int (Img_H);
       end if;
       Draw_X := (Pane_W - Draw_W) / 2;
       Draw_Y := (Pane_H - Draw_H) / 2;
 
-      --  Double-buffered off-screen paint for zero flicker at 10+ FPS
+      --  Double-buffered off-screen paint for zero flicker
       Mem_DC  := CreateCompatibleDC (DC);
       Mem_Bmp := CreateCompatibleBitmap (DC, Pane_W, Pane_H);
       if Mem_DC = Null_Handle or else Mem_Bmp = Null_Handle then
@@ -411,15 +492,15 @@ package body PSX.GUI.GIF is
       end if;
 
       Old_Obj := SelectObject (Mem_DC, Mem_Bmp);
-      if Bg_Brush /= Null_Handle then
-         Discard (FillRect (Mem_DC, Fill_R'Access, Bg_Brush));
+      if Brush /= Null_Handle then
+         Discard (FillRect (Mem_DC, Fill_R'Access, Brush));
       else
          Discard (FillRect (Mem_DC, Fill_R'Access, GetSysColorBrush (COLOR_BTNFACE)));
       end if;
 
       if GdipCreateFromHDC (Mem_DC, Gfx'Access) = 0 and then Gfx /= Null_Handle then
          Discard (GdipSetInterpolationMode (Gfx, InterpolationModeHighQualityBicubic));
-         Discard (GdipDrawImageRectI (Gfx, Gif_Image, Draw_X, Draw_Y, Draw_W, Draw_H));
+         Discard (GdipDrawImageRectI (Gfx, Img, Draw_X, Draw_Y, Draw_W, Draw_H));
          Discard (GdipDeleteGraphics (Gfx));
       end if;
 
@@ -428,7 +509,21 @@ package body PSX.GUI.GIF is
       Discard (SelectObject (Mem_DC, Old_Obj));
       Discard (DeleteObject (Mem_Bmp));
       Discard (DeleteDC (Mem_DC));
+   end Paint_Image_Centered;
+
+   procedure Paint_Centered (DC : HDC; Target : RECT) is
+   begin
+      if Is_Loaded then
+         Paint_Image_Centered (DC, Target, Gif_Image, Gif_Width, Gif_Height, Bg_Brush);
+      end if;
    end Paint_Centered;
+
+   procedure Paint_Idle_Centered (DC : HDC; Target : RECT) is
+   begin
+      if Is_Idle_Loaded then
+         Paint_Image_Centered (DC, Target, Idle_Image, Idle_Width, Idle_Height, Idle_Bg_Brush);
+      end if;
+   end Paint_Idle_Centered;
 
    procedure Shutdown is
    begin
@@ -445,6 +540,19 @@ package body PSX.GUI.GIF is
       Gif_Height    := 0;
       Frame_Count   := 0;
       Current_Frame := 0;
+
+      if Idle_Image /= Null_Handle then
+         Discard (GdipDisposeImage (Idle_Image));
+         Idle_Image := Null_Handle;
+      end if;
+      Release_COM_Stream (Idle_Stream);
+      if Idle_Bg_Brush /= Null_Handle then
+         Discard (DeleteObject (Idle_Bg_Brush));
+         Idle_Bg_Brush := Null_Handle;
+      end if;
+      Idle_Width  := 0;
+      Idle_Height := 0;
+
       if Gdiplus_Started then
          GdiplusShutdown (Gdiplus_Token);
          Gdiplus_Started := False;

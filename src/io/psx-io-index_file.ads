@@ -11,11 +11,12 @@ package PSX.IO.Index_File is
       "="          => PSX.Index."=");
 
    type Disc_Catalog is record
-      Disc_Path     : Unbounded_String := Null_Unbounded_String;
-      Volume_ID     : Unbounded_String := Null_Unbounded_String;
-      Sector_Fmt    : PSX.CD.Sector_Format := PSX.CD.Fmt_Raw_2352;
-      Total_Sectors : Sector_Count := 0;
-      Items         : Item_Vectors.Vector;
+      Disc_Path       : Unbounded_String := Null_Unbounded_String;
+      Volume_ID       : Unbounded_String := Null_Unbounded_String;
+      Sector_Fmt      : PSX.CD.Sector_Format := PSX.CD.Fmt_Raw_2352;
+      Total_Sectors   : Sector_Count := 0;
+      Truncated_Items : Natural := 0;
+      Items           : Item_Vectors.Vector;
    end record;
 
    procedure Save_Index

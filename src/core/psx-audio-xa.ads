@@ -14,21 +14,30 @@ is
 
    function Sample_Rate (Coding : PSX.CD.XA_Coding_Info) return Sample_Rate_Hz
      with Global  => null,
-          Depends => (Sample_Rate'Result => Coding);
+          Depends => (Sample_Rate'Result => Coding),
+          Contract_Cases =>
+            (Coding.Half_Sample_Rate     => Sample_Rate'Result = 18900,
+             not Coding.Half_Sample_Rate => Sample_Rate'Result = 37800);
 
    function Sample_Rate (Coding : PSX.CD.XA_Coding_Info) return Sample_Rate_Hz is
      (if Coding.Half_Sample_Rate then 18900 else 37800);
 
    function Channels (Coding : PSX.CD.XA_Coding_Info) return Channel_Count
      with Global  => null,
-          Depends => (Channels'Result => Coding);
+          Depends => (Channels'Result => Coding),
+          Contract_Cases =>
+            (Coding.Stereo     => Channels'Result = 2,
+             not Coding.Stereo => Channels'Result = 1);
 
    function Channels (Coding : PSX.CD.XA_Coding_Info) return Channel_Count is
      (if Coding.Stereo then 2 else 1);
 
    function Samples_In_Sector (Coding : PSX.CD.XA_Coding_Info) return Positive
      with Global  => null,
-          Depends => (Samples_In_Sector'Result => Coding);
+          Depends => (Samples_In_Sector'Result => Coding),
+          Contract_Cases =>
+            (Coding.Bits_Per_Sample_8     => Samples_In_Sector'Result = Samples_Per_8Bit_Sector,
+             not Coding.Bits_Per_Sample_8 => Samples_In_Sector'Result = Samples_Per_4Bit_Sector);
 
    function Samples_In_Sector (Coding : PSX.CD.XA_Coding_Info) return Positive is
      (if Coding.Bits_Per_Sample_8 then Samples_Per_8Bit_Sector
@@ -50,6 +59,10 @@ is
                       Status          => (Sector_Data, Coding, Out_PCM)),
           Pre     => Sector_Data'First = 0
                      and then Out_PCM'First = 0,
-          Post    => Samples_Written <= Out_PCM'Length;
+          Post    => Samples_Written <= Out_PCM'Length
+                     and then (if Status = Ok then
+                                 Samples_Written = Samples_In_Sector (Coding)
+                               else
+                                 Samples_Written = 0);
 
 end PSX.Audio.XA;

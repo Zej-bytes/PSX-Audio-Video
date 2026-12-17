@@ -1,5 +1,6 @@
 with PSX.CD;
 with PSX.Audio;
+with PSX.Image;
 with PSX.Image.TIM;
 with PSX.Video;
 with PSX.Video.Variants;
@@ -7,9 +8,16 @@ with PSX.Video.Variants;
 package PSX.Index
   with SPARK_Mode => On
 is
-   Max_Item_Name : constant := 64;
-   Max_Index_Items : constant := 4096;
+   Max_Item_Name   : constant := 64;
+   Max_Index_Items : constant := 16384;
    Max_Active_XA   : constant := 32;
+
+   subtype Item_Name_Length is Natural range 0 .. Max_Item_Name;
+   subtype Item_Dim         is Natural range 0 .. PSX.Image.Max_Image_Dim;
+   subtype Item_Bits        is Positive range 4 .. 16
+     with Static_Predicate => Item_Bits in 4 | 8 | 16;
+   subtype Sector_Byte_Off  is Natural range 0 .. PSX.CD.Max_Sector_Size - 1;
+   subtype TIM_Palette_Cnt  is Positive range 1 .. PSX.Image.Max_Image_Dim;
 
    type Item_Kind is
      (Kind_ISO_File,
@@ -27,28 +35,28 @@ is
       Parent_ID        : Item_Link_ID := No_Parent_ID; -- -1 = root / unreferenced
       Kind             : Item_Kind := Kind_ISO_File;
       Name             : String (1 .. Max_Item_Name) := (others => ' ');
-      Name_Len         : Natural := 0;
+      Name_Len         : Item_Name_Length := 0;
       Start_Sector     : Sector_Index := 0;
       End_Sector       : Sector_Index := 0;
       Byte_Size        : U64 := 0;
       --  Video metadata
       Variant          : PSX.Video.Variants.Video_Variant := PSX.Video.Variants.Variant_Standard_STR;
-      Width            : Natural := 0;
-      Height           : Natural := 0;
+      Width            : Item_Dim := 0;
+      Height           : Item_Dim := 0;
       Frame_Count      : Natural := 0;
       FPS_Num          : Positive := 15;
       FPS_Den          : Positive := 1;
       --  Audio metadata
       Sample_Rate      : PSX.Audio.Sample_Rate_Hz := 37800;
       Channels         : PSX.Audio.Channel_Count  := 2;
-      Bits_Per_Sample  : Positive := 4;
+      Bits_Per_Sample  : Item_Bits := 4;
       XA_File_Number   : U8 := 0;
       XA_Channel       : U8 := 0;
       CDDA_Track       : Natural := 0;
       --  Image metadata
-      TIM_Offset       : Natural := 0;
+      TIM_Offset       : Sector_Byte_Off := 0;
       TIM_BPP          : PSX.Image.TIM.TIM_BPP := PSX.Image.TIM.BPP_15_Direct;
-      TIM_Palettes     : Positive := 1;
+      TIM_Palettes     : TIM_Palette_Cnt := 1;
    end record;
 
    type Disc_Item_Array is array (Buffer_Index range <>) of Disc_Item;
@@ -78,9 +86,10 @@ is
 
    --  Stateful jPSXdec-style SectorClaimSystem pipeline (caller-owned -> SPARK pure).
    type Claim_Pipeline is record
-      XA_Streams : Active_XA_Array;
-      Video      : Active_Video_Tracker;
-      Next_ID    : Natural := 1;
+      XA_Streams      : Active_XA_Array;
+      Video           : Active_Video_Tracker;
+      Next_ID         : Natural := 1;
+      Truncated_Count : Natural := 0;
    end record;
 
    procedure Init_Pipeline (P : out Claim_Pipeline)
@@ -104,9 +113,11 @@ is
           Pre     => Raw_Sector'First = 0
                      and then Catalog'First = 0
                      and then Catalog_Count <= Catalog'Length
+                     and then Parsed.Data_Length <= PSX.CD.Max_Sector_Size
                      and then Parsed.Data_Offset <= Raw_Sector'Length
                      and then Parsed.Data_Length <= Raw_Sector'Length - Parsed.Data_Offset,
-          Post    => Catalog_Count <= Catalog'Length;
+          Post    => Catalog_Count <= Catalog'Length
+                     and then Catalog_Count >= Catalog_Count'Old;
 
    --  Flush any still-open STR video or XA audio streams at end-of-disc.
    procedure Flush_Pipeline
@@ -119,7 +130,9 @@ is
                       Catalog_Count =>+ (P, Catalog)),
           Pre     => Catalog'First = 0
                      and then Catalog_Count <= Catalog'Length,
-          Post    => Catalog_Count <= Catalog'Length;
+          Post    => Catalog_Count <= Catalog'Length
+                     and then Catalog_Count >= Catalog_Count'Old
+                     and then not P.Video.Active;
 
    --  Link child media items (STR, XA, TIM) to their enclosing ISO-9660 file
    --  items by sector range containment.

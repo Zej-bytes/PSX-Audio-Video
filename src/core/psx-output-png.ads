@@ -4,8 +4,9 @@ package PSX.Output.PNG
   with SPARK_Mode => On
 is
    --  Pure SPARK PNG encoder (zero external dependencies).
-   --  Uses standard zlib stored deflate blocks (valid RFC 1950/1951 PNG)
-   --  with IEEE CRC-32 and Adler-32 checksums.
+   --  Uses PNG Sub scanline filtering with RFC 1951 fixed-Huffman LZ77 deflate
+   --  compression (with automatic uncompressed stored-block fallback when
+   --  incompressible), IEEE CRC-32, and Adler-32 checksums.
 
    type PNG_Color_Mode is (Color_RGB24, Color_RGBA32);
 

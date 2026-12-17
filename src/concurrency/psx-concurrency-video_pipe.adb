@@ -1,4 +1,5 @@
 with Ada.Unchecked_Deallocation;
+with PSX.IO.Diag;
 with PSX.Concurrency.Ring_Buffer;
 with PSX.Concurrency.Reorder;
 
@@ -30,11 +31,19 @@ package body PSX.Concurrency.Video_Pipe is
       Frame.Audio_Count := 0;
    end Free_Frame_Buffers;
 
+   Null_Raw_Frame_Job : constant Raw_Frame_Job :=
+     (Header => (others => <>), others => <>);
+   Null_Decoded_Frame : constant Decoded_Frame := (others => <>);
+
    package Job_Queue_Pkg is new PSX.Concurrency.Ring_Buffer
-     (Element_Type => Raw_Frame_Job, Capacity => 32);
+     (Element_Type => Raw_Frame_Job,
+      Null_Element => Null_Raw_Frame_Job,
+      Capacity     => 32);
 
    package Out_Reorder_Pkg is new PSX.Concurrency.Reorder
-     (Element_Type => Decoded_Frame, Window_Size => 64);
+     (Element_Type => Decoded_Frame,
+      Null_Element => Null_Decoded_Frame,
+      Window_Size  => 64);
 
    procedure Run_Parallel_Decode
      (Ctx          : in out Frame_Pipeline_Context'Class;
@@ -249,13 +258,14 @@ package body PSX.Concurrency.Video_Pipe is
             PSX.IO.Files.Free_Bytes (Scratch_A);
             PSX.IO.Files.Free_Bytes (Scratch_B);
          exception
-            when others =>
+            when E : others =>
                PSX.IO.Files.Free_Bytes (Scratch_Nat);
                PSX.IO.Files.Free_Bytes (Scratch_A);
                PSX.IO.Files.Free_Bytes (Scratch_B);
                Free_Job_Buffers (Job);
                Free_Frame_Buffers (Res);
-               Shared_State.Record_Error (IO_Error);
+               Shared_State.Record_Error
+                 (PSX.IO.Diag.Classify_Boundary_Exception (E, "Video_Pipe.Decode_Worker"));
                In_Q.Abort_All;
                Reord.Abort_All;
          end Decode_Worker;
@@ -402,13 +412,14 @@ package body PSX.Concurrency.Video_Pipe is
             end if;
             PSX.IO.Files.Free_Bytes (Prev_RGB);
          exception
-            when others =>
+            when E : others =>
                Free_Frame_Buffers (Frame);
                if Has_Pending then
                   Free_Frame_Buffers (Pending);
                end if;
                PSX.IO.Files.Free_Bytes (Prev_RGB);
-               Shared_State.Record_Error (IO_Error);
+               Shared_State.Record_Error
+                 (PSX.IO.Diag.Classify_Boundary_Exception (E, "Video_Pipe.Writer_Task"));
                In_Q.Abort_All;
                Reord.Abort_All;
          end Writer_Task;
@@ -465,9 +476,10 @@ package body PSX.Concurrency.Video_Pipe is
          In_Q.Close;
          Reord.Close;
       exception
-         when others =>
+         when E : others =>
             Free_Job_Buffers (Job);
-            Shared_State.Record_Error (IO_Error);
+            Shared_State.Record_Error
+              (PSX.IO.Diag.Classify_Boundary_Exception (E, "Video_Pipe.Producer"));
             In_Q.Abort_All;
             Reord.Abort_All;
       end;
