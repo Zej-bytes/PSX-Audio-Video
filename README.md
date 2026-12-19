@@ -4,6 +4,7 @@
 
 
 A PlayStation 1 (PSX) disc scanner, audio/video/image decoder, and converter, written in **Ada 2012 / SPARK 2014** with native multi-core Ada concurrency and a zero-dependency Windows Desktop GUI + scriptable CLI.  AGPLv3 or later license
+Create with AI assistance (Gemini 4 Neon).
 
 
 ## Highlights
