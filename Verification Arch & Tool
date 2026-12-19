@@ -1,0 +1,5 @@
+ **Verification Architecture & Tool Attribution**
+   This audit pipeline orchestrates deterministic static and formal verification engines around a gated two-phase AI remediation workflow:
+     - **Formal Proof (`SPARK_Mode => On` core):** [GNATprove](https://github.com/AdaCore/spark2014) (CVC5, Z3, Alt-Ergo) for unbounded flow, AoRTE (Silver), and functional contract (Gold) verification.
+     - **Whole-Program Static & Bounded Analysis (including `SPARK_Mode => Off` boundary layers):** [AdaLang_Analyzer](https://github.com/mmartign/AdaLang_Analyzer) (open-source, GPL-3.0, maintained by Spazio IT, built on AdaCore Libadalang).
+     - **Custom Orchestration & Anti-Gaming Harness (this repository):** Enforces Phase 1 → Phase 2 delta tracking across an internal 100-point regression rubric with zero baselined findings (`baselineMatches: 0`), zero weakened public preconditions, and cross-tool false-positive adjudication between `GNATprove` and `AdaLang_Analyzer`.
